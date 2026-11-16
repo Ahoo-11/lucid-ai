@@ -8,8 +8,10 @@ import {
   type ClaudeTranscriptState,
   type HermesMessageRow,
   type HermesSessionRow,
+  RunBatchError,
   initialClaudeTranscriptState,
   normalizeClaudeTranscript,
+  normalizeRunBatch,
 } from "@lucid/normalize";
 import { and, eq, inArray } from "drizzle-orm";
 import { type Context, Hono } from "hono";
@@ -152,6 +154,35 @@ export function ingestRoutes(ctx: AppContext, ingest: Ingest) {
     const batch = batchFor("hook", harness, clean);
     if (batch) await commit(projectId, rawId, () => batch, harness);
     return c.json({ ok: true });
+  });
+
+  /**
+   * Runs as plain JSON: { harness?, sessions?[], runs[{ …, steps[] }] }, from an
+   * app or platform that keeps its own run records (see normalizeRunBatch for
+   * the fields). A run sent again with the same id is updated, not doubled. A
+   * payload that doesn't fit is refused with what to fix, before it is stored.
+   */
+  app.post("/v1/runs", async (c) => {
+    const projectId = c.get("projectId");
+    let body: unknown;
+    try {
+      body = JSON.parse((await readBody(c)).toString("utf8") || "{}");
+    } catch (error) {
+      if (error instanceof HttpError) throw error;
+      throw new HttpError(400, "The body is not valid JSON");
+    }
+    let harness: string;
+    try {
+      const batch = normalizeRunBatch(body);
+      if (batch.runs.length === 0 && batch.sessions.length === 0) return c.json({ runs: 0 });
+      harness = batch.runs[0]?.harness ?? batch.sessions[0]!.harness;
+    } catch (error) {
+      if (error instanceof RunBatchError) throw new HttpError(400, error.message);
+      throw error;
+    }
+    const { rawId, payload } = await store(projectId, "sdk", harness, body);
+    const runIds = await commit(projectId, rawId, () => batchFor("sdk", harness, payload)!, harness);
+    return c.json({ runs: runIds.length });
   });
 
   /**

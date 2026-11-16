@@ -53,7 +53,11 @@ const HARNESSES: Record<string, string> = {
   otel: "OpenTelemetry",
 };
 
-export const harnessLabel = (harness: string) => HARNESSES[harness] ?? harness;
+/**
+ * A platform that runs many agents names each one after a colon, so
+ * "agenthub:Research bot" reads as "Research bot".
+ */
+export const harnessLabel = (harness: string) => HARNESSES[harness] ?? (harness.slice(harness.indexOf(":") + 1).trim() || harness);
 
 /** MCP tools are named mcp__<server>__<tool>; split them so people can read them. */
 export function mcpParts(name: string) {

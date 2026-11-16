@@ -11,6 +11,7 @@ import {
   normalizeHermesHistory,
   normalizeOtlpLogs,
   normalizeOtlpTraces,
+  normalizeRunBatch,
 } from "@lucid/normalize";
 import type { NormalizedBatch } from "@lucid/schema";
 
@@ -28,6 +29,7 @@ export function batchFor(source: string, harness: string | null, payload: unknow
     return normalizeHermesEvents((payload as { events?: HermesEvent[] }).events ?? [payload as HermesEvent]);
   }
   if (source === "proxy") return normalizeProxyExchange(payload as ProxyExchange);
+  if (source === "sdk") return normalizeRunBatch(payload);
   if (source === "import" && harness === "hermes") {
     return normalizeHermesHistory(payload as { sessions: HermesSessionRow[]; messages: HermesMessageRow[] });
   }

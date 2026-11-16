@@ -395,6 +395,83 @@ describe("usage", () => {
   });
 });
 
+describe("runs as JSON", () => {
+  type Detail = { run: RunRow & { harness: string; input: string; output: string; model: string; inputTokens: number; cacheReadTokens: number; metadata: Record<string, unknown> }; session: { title: string } | null; steps: (StepRow & { name: string; seq: number })[] };
+  const run = (extra: Record<string, unknown> = {}) => ({
+    id: "run_1",
+    sessionId: "conv_1",
+    input: "Summarise the week's signups\nand flag anything odd",
+    output: "42 signups, nothing odd.",
+    status: "ok",
+    startedAt: "2026-11-10T08:00:00.000Z",
+    endedAt: "2026-11-10T08:00:09.000Z",
+    model: "gpt-4o",
+    metadata: { agentId: "a1" },
+    steps: [
+      { id: "round-1", kind: "llm", model: "gpt-4o", usage: { inputTokens: 900, outputTokens: 40, cacheReadTokens: 300 }, costUsd: 0.004, startedAt: "2026-11-10T08:00:00.000Z", durationMs: 2000, reasoning: "Need the numbers first." },
+      { kind: "tool", toolName: "sql_query", input: { query: "select count(*) from signups" }, output: "42", startedAt: "2026-11-10T08:00:02.000Z", durationMs: 500 },
+      { id: "round-2", kind: "llm", model: "gpt-4o", usage: { inputTokens: 1000, outputTokens: 20 }, costUsd: 0.003, startedAt: "2026-11-10T08:00:03.000Z", durationMs: 6000 },
+    ],
+    ...extra,
+  });
+
+  it("stores a run with its steps, and a resend updates it instead of doubling it", async () => {
+    const env = await setup();
+    const sent = await env.post("/v1/runs", { harness: "agenthub:Signup analyst", sessions: [{ id: "conv_1", title: "Signup analyst" }], runs: [run()] });
+    expect(sent.status).toBe(200);
+    expect(await sent.json()).toEqual({ runs: 1 });
+    // The same run again, now with the cost its provider settled on.
+    const again = run();
+    (again.steps[2] as { costUsd: number }).costUsd = 0.0035;
+    await env.post("/v1/runs", { harness: "agenthub:Signup analyst", runs: [again] });
+
+    const { runs } = await env.get<{ runs: RunRow[] }>("/api/runs");
+    expect(runs).toHaveLength(1);
+    expect(runs[0]).toMatchObject({ name: "Summarise the week's signups", status: "ok", llmCallCount: 2, toolCallCount: 1, errorCount: 0 });
+    expect(runs[0]!.costUsd).toBeCloseTo(0.0075);
+    const detail = await env.get<Detail>(`/api/runs/${runs[0]!.id}`);
+    expect(detail.run).toMatchObject({ harness: "agenthub:Signup analyst", model: "gpt-4o", inputTokens: 1900, cacheReadTokens: 300, metadata: { agentId: "a1" } });
+    expect(detail.session).toMatchObject({ title: "Signup analyst" });
+    expect(detail.steps.map((s) => [s.externalId, s.kind, s.name, s.costSource])).toEqual([
+      ["round-1", "llm", "gpt-4o", "reported"],
+      ["step-2", "tool", "sql_query", null],
+      ["round-2", "llm", "gpt-4o", "reported"],
+    ]);
+  });
+
+  it("puts a failed run's error in the Inbox", async () => {
+    const env = await setup();
+    await env.post("/v1/runs", {
+      harness: "agenthub:Signup analyst",
+      runs: [run({ status: "error", output: "", steps: [{ kind: "error", name: "Run failed", error: "Provider returned 401: invalid API key", startedAt: "2026-11-10T08:00:01.000Z" }] })],
+    });
+    const { runs } = await env.get<{ runs: RunRow[] }>("/api/runs");
+    expect(runs[0]).toMatchObject({ status: "error", errorCount: 1 });
+    const { issues } = await env.get<{ issues: { harness: string; sample: string | null }[] }>("/api/issues?view=all");
+    expect(issues.some((issue) => issue.harness === "agenthub:Signup analyst")).toBe(true);
+  });
+
+  it("refuses a payload it can't read and says what to fix", async () => {
+    const env = await setup();
+    const cases: [unknown, string][] = [
+      [{}, "runs is required and must be an array"],
+      [{ runs: [{ input: "hi" }] }, "runs[0].id is required"],
+      [{ runs: [run({ status: "done" })] }, "runs[0].status must be one of: running, ok, error"],
+      [{ runs: [run({ steps: [{ kind: "thought" }] })] }, "runs[0].steps[0].kind must be one of"],
+      [{ runs: [run({ startedAt: "yesterday-ish" })] }, "runs[0].startedAt must be an ISO date"],
+      [{ runs: [run({ steps: [{ id: "a", kind: "llm" }, { id: "a", kind: "tool" }] })] }, 'runs[0].steps[1].id "a" is used by an earlier step'],
+    ];
+    for (const [body, message] of cases) {
+      const response = await env.post("/v1/runs", body);
+      expect(response.status).toBe(400);
+      expect(((await response.json()) as { error: string }).error).toContain(message);
+    }
+    const garbled = await env.app.request("/v1/runs", { method: "POST", body: "{not json", headers: { "content-type": "application/json" } });
+    expect(garbled.status).toBe(400);
+    expect((await env.get<{ runs: RunRow[] }>("/api/runs")).runs).toHaveLength(0);
+  });
+});
+
 describe("ingest auth", () => {
   it("requires a key outside local mode and accepts a valid one", async () => {
     const env = await setup(false);

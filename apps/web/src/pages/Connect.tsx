@@ -283,13 +283,61 @@ function Keys({ local }: { local: boolean }) {
   const queryClient = useQueryClient();
   const keys = useQuery({ queryKey: ["keys"], queryFn: api.keys });
   const revoke = useMutation({ mutationFn: api.revokeKey, onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["keys"] }) });
-  if (!keys.data?.keys.length) return null;
+  const [name, setName] = useState("");
+  const [copied, setCopied] = useState(false);
+  // For an app that sends to Lucid itself (like Agent-hub), with no wizard step to make one.
+  const create = useMutation({
+    mutationFn: (keyName: string) => api.createKey(keyName),
+    onSuccess: () => {
+      setName("");
+      setCopied(false);
+      void queryClient.invalidateQueries({ queryKey: ["keys"] });
+    },
+  });
+  if (!keys.data) return null;
+  const made = create.data;
   return (
     <section className="space-y-3">
       <div>
         <h2 className={LABEL}>Lucid keys</h2>
         <p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">{local ? "Only agents on other machines need one." : "Each agent sends with one. Revoke a key to cut that agent off."}</p>
       </div>
+      <Card className="space-y-3 px-6 py-4">
+        <form
+          className="flex flex-wrap items-center gap-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (name.trim()) create.mutate(name.trim());
+          }}
+        >
+          <input
+            value={name}
+            onChange={(event) => setName(event.target.value)}
+            placeholder="What will use it? e.g. Agent-hub"
+            aria-label="Key name"
+            maxLength={80}
+            className="h-9 min-w-0 flex-1 rounded-lg border border-zinc-200 bg-white px-3 text-sm outline-none focus:border-zinc-400 dark:border-white/10 dark:bg-white/[0.03] dark:focus:border-white/30"
+          />
+          <button type="submit" disabled={!name.trim() || create.isPending} className={BUTTON.primary}>
+            {create.isPending ? <Loader2 className="size-4 animate-spin" /> : <Plus className="size-4" />}
+            Make a key
+          </button>
+        </form>
+        {create.isError && <p className="text-sm text-rose-600 dark:text-rose-400">Couldn't make the key. Try again.</p>}
+        {made && (
+          <div className="space-y-2 rounded-xl bg-brand-50 p-3 ring-1 ring-brand-200 dark:bg-brand-300/10 dark:ring-brand-300/20">
+            <p className="text-sm font-medium">Your key for {made.name}. Copy it now: Lucid won't show it again.</p>
+            <div className="flex items-center gap-2">
+              <code className="min-w-0 flex-1 truncate rounded-lg bg-white px-3 py-2 font-mono text-xs dark:bg-zinc-950">{made.key}</code>
+              <button type="button" onClick={() => void navigator.clipboard.writeText(made.key).then(() => setCopied(true))} className={BUTTON.secondary}>
+                {copied ? <Check className="size-4" /> : <Copy className="size-4" />}
+                {copied ? "Copied" : "Copy"}
+              </button>
+            </div>
+          </div>
+        )}
+      </Card>
+      {keys.data.keys.length > 0 && (
       <Card className="overflow-hidden">
         <ul className="divide-y divide-zinc-100 text-sm dark:divide-white/[0.06]">
           {keys.data.keys.map((key) => (
@@ -305,6 +353,7 @@ function Keys({ local }: { local: boolean }) {
           ))}
         </ul>
       </Card>
+      )}
     </section>
   );
 }
