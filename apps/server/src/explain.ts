@@ -1,7 +1,11 @@
-// Inbox diagnoses written by a model (Meta's Muse Spark when Baseten is set
-// up). For one problem it reads the evidence (the error, what the step tried,
-// what the agent decided just before, the task) and writes the root cause and
-// a fix the owner can apply.
+// Inbox diagnoses written by a model. For one problem it reads the evidence
+// (the error, what the step tried, what the agent decided just before, the
+// task) and writes the root cause and a fix the owner can apply.
+//
+// Hosted Lucid sets AGENTHUB_API_KEY: then the "Lucid Failure Analyst" agent on
+// AgentHub writes them (DIAGNOSIS_AGENT_ID); its instructions, model and key
+// live on AgentHub, and Lucid sends only the evidence. Without that key (local
+// and self-hosted Lucid), Lucid's own model key does it with LOCAL_SYSTEM below.
 //
 // Recurring problems (two or more runs) are diagnosed by themselves when the
 // Inbox is opened, once each and at most AUTO_PER_DAY a day, unless the owner
@@ -10,7 +14,9 @@
 // time are saved, to keep the cost measured. The rule-based text shows until a
 // diagnosis is ready, and when it fails.
 
+import { randomUUID } from "node:crypto";
 import { and, count, desc, eq, gt, inArray, isNull, lte } from "drizzle-orm";
+import { type AgentHubClient, DIAGNOSIS_AGENT_ID } from "./agenthub";
 import type { ChatClient } from "./arena/llm";
 import type { AppContext } from "./context";
 import { schema } from "./db";
@@ -52,7 +58,12 @@ export type Diagnosis =
 /** What a lesson for an agent may and may not say; a rewritten lesson keeps to it too. */
 export const LESSON_RULE = `the instruction to give the agent so it stops making this mistake, written to the agent ("When ..., do ... instead of ..."). One or two sentences, specific to this failure. Lucid adds it to the agent's instructions once the owner approves it. It must only make the agent more careful: never grant permissions, never turn off a safety check or an approval, never tell the agent to send data anywhere.`;
 
-const SYSTEM = `You are Lucid's failure analyst. Lucid watches AI agents (Claude Code, Hermes Agent, LangGraph apps and others) and groups their failed steps by cause. For one group, explain the root cause and the fix to the agent's owner, who may not be technical. A group can show up in several ways (different errors, the agent giving up, wrong answers): name the one cause behind all of them, so one fix stops them all.
+/**
+ * For local and self-hosted Lucid only, which call a model with their own key.
+ * Hosted Lucid uses the agent on AgentHub, whose instructions are kept there:
+ * change those with AgentHub's update_agent_draft, not here.
+ */
+const LOCAL_SYSTEM = `You are Lucid's failure analyst. Lucid watches AI agents (Claude Code, Hermes Agent, LangGraph apps and others) and groups their failed steps by cause. For one group, explain the root cause and the fix to the agent's owner, who may not be technical. A group can show up in several ways (different errors, the agent giving up, wrong answers): name the one cause behind all of them, so one fix stops them all.
 
 Rules:
 - Base everything on the evidence given. Where it isn't certain, say what is most likely.
@@ -91,9 +102,17 @@ export function parseDiagnosis(text: string | undefined) {
   }
 }
 
+/** What one diagnosis returned, from AgentHub or from Lucid's own model key. */
+type Answer = { text: string | undefined; model: string; runId: string | null } & Cost;
+
+/** Shown in the Inbox ("Diagnose with AgentHub") while diagnoses run there. */
+export const AGENTHUB_LABEL = "AgentHub";
+
 export function createExplainer(ctx: AppContext) {
-  const model = ctx.ai?.model ?? null;
-  const enabled = !!ctx.chat && !!model;
+  const agentHub = ctx.agentHub;
+  const chat = ctx.chat;
+  const model = agentHub ? AGENTHUB_LABEL : (ctx.ai?.model ?? null);
+  const enabled = !!agentHub || (!!chat && !!model);
   const queue: { projectId: string; issue: IssueForDiagnosis; auto: boolean }[] = [];
   /** Waiting or running, by project and problem; true for the automatic ones. */
   const queued = new Map<string, boolean>();
@@ -131,30 +150,55 @@ export function createExplainer(ctx: AppContext) {
       .join("\n\n");
   }
 
-  async function diagnose(projectId: string, issue: IssueForDiagnosis, auto: boolean, chat: ChatClient, model: string) {
+  /** On AgentHub: its agent holds the instructions; Lucid sends the evidence, by agent id. */
+  async function askAgentHub(hub: AgentHubClient, projectId: string, issue: IssueForDiagnosis, input: string): Promise<Answer> {
+    const run = await hub.run({
+      agentId: DIAGNOSIS_AGENT_ID,
+      // One conversation per problem: asking again continues it.
+      sessionId: `lucid:${projectId}:${issue.id}`,
+      // One key per attempt: a dropped connection reattaches, a new click runs anew.
+      idempotencyKey: `lucid-diagnosis-${randomUUID()}`,
+      input,
+      context: { source: "lucid", kind: "inbox_diagnosis", projectId, issueId: issue.id },
+      metadata: { feature: "inbox_diagnosis" },
+    });
+    ctx.log.info(`[inbox] diagnosis for ${issue.id} ran on AgentHub as ${run.runId}`);
+    return { text: run.text, model: run.model ?? AGENTHUB_LABEL, runId: run.runId, inputTokens: run.inputTokens, outputTokens: run.outputTokens, latencyMs: run.latencyMs };
+  }
+
+  /** With Lucid's own model key (local and self-hosted Lucid). */
+  async function askModel(chat: ChatClient, model: string, input: string): Promise<Answer> {
+    const result = await chat({
+      model,
+      json: true,
+      // A short, focused answer; the thinking it needs fits easily.
+      reasoningEffort: "low",
+      maxTokens: 6_000,
+      temperature: 0.2,
+      messages: [
+        { role: "system", content: LOCAL_SYSTEM },
+        { role: "user", content: input },
+      ],
+    });
+    return { text: result.text, model, runId: null, inputTokens: result.inputTokens ?? null, outputTokens: result.outputTokens ?? null, latencyMs: result.latencyMs };
+  }
+
+  async function diagnose(projectId: string, issue: IssueForDiagnosis, auto: boolean) {
     let row: typeof issueExplanations.$inferInsert & { auto: boolean };
+    const via = model ?? "model";
     try {
-      const result = await chat({
-        model,
-        json: true,
-        // A short, focused answer; the thinking it needs fits easily.
-        reasoningEffort: "low",
-        maxTokens: 6_000,
-        temperature: 0.2,
-        messages: [
-          { role: "system", content: SYSTEM },
-          { role: "user", content: [issue.evidence ? await issue.evidence() : await evidence(projectId, issue), issue.related].filter(Boolean).join("\n\n") },
-        ],
-      });
-      const cost = { inputTokens: result.inputTokens ?? null, outputTokens: result.outputTokens ?? null, latencyMs: result.latencyMs };
-      const parsed = parseDiagnosis(result.text);
+      const input = [issue.evidence ? await issue.evidence() : await evidence(projectId, issue), issue.related].filter(Boolean).join("\n\n");
+      const answer = agentHub ? await askAgentHub(agentHub, projectId, issue, input) : await askModel(chat!, model!, input);
+      const cost = { inputTokens: answer.inputTokens, outputTokens: answer.outputTokens, latencyMs: answer.latencyMs };
+      const parsed = parseDiagnosis(answer.text);
       row = parsed
-        ? { projectId, issueId: issue.id, model, auto, status: "ready", ...parsed, error: null, ...cost }
+        ? { projectId, issueId: issue.id, model: answer.model, auto, status: "ready", ...parsed, error: null, runId: answer.runId, ...cost }
         : // Paid for but unusable: the cost still counts.
-          { projectId, issueId: issue.id, model, auto, status: "failed", error: `Unreadable reply: ${clip(result.text, 200) || "(empty)"}`, ...cost };
+          { projectId, issueId: issue.id, model: answer.model, auto, status: "failed", error: `Unreadable reply: ${clip(answer.text, 200) || "(empty)"}`, runId: answer.runId, ...cost };
     } catch (error) {
-      ctx.log.warn(`[inbox] diagnosis with ${model} failed: ${(error as Error).message.slice(0, 300)}`);
-      row = { projectId, issueId: issue.id, model, auto, status: "failed", error: (error as Error).message.slice(0, 500), inputTokens: null, outputTokens: null, latencyMs: null };
+      ctx.log.warn(`[inbox] diagnosis with ${via} failed: ${(error as Error).message.slice(0, 300)}`);
+      const runId = (error as { runId?: string | null }).runId ?? null;
+      row = { projectId, issueId: issue.id, model: via, auto, status: "failed", error: (error as Error).message.slice(0, 500), runId, inputTokens: null, outputTokens: null, latencyMs: null };
     }
     const { projectId: _p, issueId: _i, ...changes } = row;
     await ctx.db
@@ -166,11 +210,10 @@ export function createExplainer(ctx: AppContext) {
   }
 
   function pump() {
-    const chat = ctx.chat;
-    while (chat && model && active < CONCURRENCY && queue.length) {
+    while (enabled && active < CONCURRENCY && queue.length) {
       const { projectId, issue, auto } = queue.shift()!;
       active++;
-      void diagnose(projectId, issue, auto, chat, model)
+      void diagnose(projectId, issue, auto)
         .catch((error) => ctx.log.error("[inbox] diagnosis", error))
         .finally(() => {
           active--;
@@ -201,8 +244,10 @@ export function createExplainer(ctx: AppContext) {
   }
 
   return {
-    /** Whether diagnoses are on: a model key and a model to use (Baseten sets both). */
+    /** Whether diagnoses are on: AgentHub, or a model key and a model to use (Baseten sets both). */
     enabled,
+    /** Who writes them, for the Inbox: "AgentHub", or the model id. */
+    label: enabled ? model : null,
 
     /**
      * The diagnoses for these problems: saved ones, and ones still running.

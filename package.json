@@ -17,7 +17,8 @@
     "db:generate": "npm run db:generate -w @lucid/server",
     "lucid": "tsx packages/cli/src/index.ts",
     "test": "vitest run",
-    "typecheck": "tsc -p tsconfig.json --noEmit"
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "agenthub:check": "node scripts/agenthub-check.mjs --agent j578ha427vy3ga65w8mfhsmx2d8k42x6"
   },
   "engines": {
     "node": ">=22.12"

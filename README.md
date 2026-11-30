@@ -90,6 +90,8 @@ Lucid needs a model for its own work: explaining problems, grouping them, rating
 
 Without a key, Lucid still captures and shows every run, but the Inbox can't explain or fix anything.
 
+**Inbox diagnoses on AgentHub.** With `AGENTHUB_API_KEY` set (a project API key, `ah_live_…`, from [AgentHub](https://agenthub.ahusam.com) Settings), the Inbox's diagnoses are written by the "Lucid Failure Analyst" agent on AgentHub instead of the key above. That agent's instructions, model and provider key live on AgentHub; Lucid sends it the evidence by agent id (`apps/server/src/agenthub.ts`). Grouping, rating, fix tests and the Arena still use the key above. `AGENTHUB_BASE_URL` points at another AgentHub deployment. Check the integration with `npm run agenthub:check`.
+
 ## Run it for a team
 
 Run `docker compose up -d` in `selfhost/`, after putting `POSTGRES_PASSWORD=…` in `selfhost/.env`. You can also run the root `Dockerfile` with an external Postgres. When Lucid listens on any address other than localhost, it switches to hosted mode: people sign in, each account gets its own project, and agents need a key.

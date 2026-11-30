@@ -1,0 +1,1 @@
+ALTER TABLE "issue_explanations" ADD COLUMN "run_id" text;

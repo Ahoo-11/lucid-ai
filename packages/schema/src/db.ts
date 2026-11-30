@@ -150,6 +150,8 @@ export const issueExplanations = pgTable(
     inputTokens: integer("input_tokens"),
     outputTokens: integer("output_tokens"),
     latencyMs: integer("latency_ms"),
+    /** The AgentHub run that wrote it, when the diagnosis ran there; null for Lucid's own model key. */
+    runId: text("run_id"),
     createdAt: createdAt(),
   },
   (t) => [primaryKey({ columns: [t.projectId, t.issueId] })],

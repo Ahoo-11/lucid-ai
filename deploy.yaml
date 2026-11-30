@@ -9,7 +9,9 @@ env:
   # Postgres for all data. Release overlap rules out the embedded database
   # (the old and new release would share files), so this is required.
   # Optional, not required: LUCID_PUBLIC_URL (defaults to the address the
-  # proxy forwards), LUCID_SIGNUPS=closed, OPENROUTER_API_KEY (Arena replays).
+  # proxy forwards), LUCID_SIGNUPS=closed, OPENROUTER_API_KEY (Arena replays),
+  # AGENTHUB_API_KEY (Inbox diagnoses on Lucid's AgentHub agent; a project
+  # API key, ah_live_...; without it diagnoses use BASETEN_API_KEY).
   - DATABASE_URL
   # Sign-in through Clerk (dashboard.clerk.com → API keys).
   - CLERK_PUBLISHABLE_KEY

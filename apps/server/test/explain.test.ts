@@ -1,4 +1,6 @@
+import { eq } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
+import { AgentHubError, type AgentHubClient, agentHubClient, agentHubFromEnv, DIAGNOSIS_AGENT_ID } from "../src/agenthub";
 import { MUSE_SPARK } from "../src/ai";
 import { createApp } from "../src/app";
 import type { AppContext } from "../src/context";
@@ -14,7 +16,7 @@ type Issue = { id: string; title: string; runs: number; toolName: string | null;
 /** The Inbox's own passes: grouping by cause, and rating what matters. */
 const isGrouping = (request: ChatRequest) => /^You (sort an AI agent's problems|help the owner of AI agents decide)/.test(String(request.messages[0]?.content));
 
-async function setup(diagnoser: ChatClient | undefined) {
+async function setup(diagnoser: ChatClient | undefined, agentHub?: AgentHubClient) {
   const { db } = await openDb();
   const projectId = await ensureDefaultProject(db);
   // The passes that group by cause and rate importance find nothing here; the model sees only diagnoses.
@@ -27,6 +29,7 @@ async function setup(diagnoser: ChatClient | undefined) {
     log: { info() {}, warn() {}, error: console.error },
     chat,
     ai: chat ? { provider: "baseten", model: MUSE_SPARK, onlyModel: true } : undefined,
+    agentHub,
   };
   const app = createApp(ctx);
   const post = (path: string, body: unknown) => app.request(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
@@ -221,5 +224,136 @@ describe("Inbox diagnoses by Muse Spark", () => {
     });
     expect(parseDiagnosis('{"title": "A", "why": "", "fix": "C"}')).toBeNull();
     expect(parseDiagnosis("no json here")).toBeNull();
+  });
+});
+
+/** A /v1/runs reply as AgentHub sends it (output.text is the agent's JSON). */
+const agentHubRun = (text: string, extra: Record<string, unknown> = {}) => ({
+  id: "run_123",
+  object: "agenthub.run",
+  agentId: DIAGNOSIS_AGENT_ID,
+  status: "completed",
+  model: "meta/muse-spark-1.3",
+  output: { text },
+  usage: { input_tokens: 2039, output_tokens: 979 },
+  attempts: [{ costUsd: 0.0067 }],
+  latencyMs: 4964,
+  ...extra,
+});
+
+type Sent = { url: string; headers: Record<string, string>; body: Record<string, unknown> };
+
+/** An AgentHub client whose fetch answers with `reply` and records what was sent. */
+function mockAgentHub(reply: (sent: Sent) => { status?: number; body: unknown }, log?: Pick<Console, "warn">) {
+  const sent: Sent[] = [];
+  const fetchImpl = (async (url: string, init: RequestInit) => {
+    const call = { url, headers: init.headers as Record<string, string>, body: JSON.parse(String(init.body)) };
+    sent.push(call);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const { status = 200, body } = reply(call);
+    return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+  }) as typeof fetch;
+  return { sent, client: agentHubClient({ apiKey: "ah_live_test", fetchImpl, log }) };
+}
+
+describe("Inbox diagnoses on AgentHub", () => {
+  const ANSWER = '{"title": "Missing program needed to run tests", "summary": "Your agent never ran the tests.", "why": "wc is not installed.", "fix": "Install it.", "lesson": "", "manual": "Install wc on the agent machine."}';
+
+  it("sends the evidence to the diagnosis agent by id and keeps the run id, model and cost", async () => {
+    const { sent, client } = mockAgentHub(() => ({ body: agentHubRun(ANSWER) }));
+    // No model key at all: AgentHub alone turns diagnoses on.
+    const { db, projectId, issues, diagnose } = await setup(undefined, client);
+
+    const first = await issues();
+    expect(first.diagnosisModel).toBe("AgentHub");
+    const recurring = first.issues.find((i) => i.runs === 2)!;
+    const ready = await until(issues, (r) => r.issues.find((i) => i.id === recurring.id)?.diagnosis?.status === "ready");
+    expect(ready.issues.find((i) => i.id === recurring.id)!.diagnosis).toMatchObject({
+      status: "ready",
+      title: "Missing program needed to run tests",
+      manual: "Install wc on the agent machine.",
+      model: "meta/muse-spark-1.3",
+      auto: true,
+      inputTokens: 2039,
+      outputTokens: 979,
+      latencyMs: 4964,
+    });
+
+    expect(sent).toHaveLength(1);
+    const call = sent[0]!;
+    expect(call.url).toBe("https://agenthub.ahusam.com/v1/runs");
+    expect(call.headers.authorization).toBe("Bearer ah_live_test");
+    expect(call.headers["idempotency-key"]).toMatch(/^lucid-diagnosis-[0-9a-f-]{36}$/);
+    expect(call.body).toMatchObject({
+      agentId: DIAGNOSIS_AGENT_ID,
+      sessionId: `lucid:${projectId}:${recurring.id}`,
+      context: { source: "lucid", kind: "inbox_diagnosis", projectId, issueId: recurring.id },
+      metadata: { source: "lucid", feature: "inbox_diagnosis" },
+    });
+    // Only the evidence: the instructions live on the agent.
+    expect(call.body.input).toContain("wc: command not found");
+    expect(call.body.input).toContain('tool "Bash"');
+    expect(call.body).not.toHaveProperty("messages");
+    expect(String(call.body.input)).not.toContain("You are Lucid's failure analyst");
+
+    const [row] = await db.select().from(schema.issueExplanations).where(eq(schema.issueExplanations.issueId, recurring.id));
+    expect(row).toMatchObject({ runId: "run_123", status: "ready" });
+
+    // Asking again: the same conversation, a new attempt.
+    await diagnose(recurring.id);
+    await until(async () => sent.length, (n) => n === 2);
+    expect(sent[1]!.body.sessionId).toBe(sent[0]!.body.sessionId);
+    expect(sent[1]!.headers["idempotency-key"]).not.toBe(call.headers["idempotency-key"]);
+  });
+
+  it("prefers AgentHub over Lucid's own model key when both are set", async () => {
+    const asked: ChatRequest[] = [];
+    const { sent, client } = mockAgentHub(() => ({ body: agentHubRun(ANSWER) }));
+    const { issues } = await setup(async (request) => {
+      asked.push(request);
+      return { text: REPLY, latencyMs: 1 };
+    }, client);
+    const recurring = (await issues()).issues.find((i) => i.runs === 2)!;
+    await until(issues, (r) => r.issues.find((i) => i.id === recurring.id)?.diagnosis?.status === "ready");
+    expect(sent).toHaveLength(1);
+    expect(asked).toHaveLength(0);
+  });
+
+  it("saves AgentHub's error, with its run id, and logs run warnings", async () => {
+    const warned: string[] = [];
+    const log = { warn: (line: string) => warned.push(line) };
+    const refused = mockAgentHub(() => ({ status: 422, body: { error: { code: "request_contradicts_agent", message: "The input contradicts the agent's settings." } } }), log);
+    const { issues } = await setup(undefined, refused.client);
+    const recurring = (await issues()).issues.find((i) => i.runs === 2)!;
+    const failed = await until(issues, (r) => r.issues.find((i) => i.id === recurring.id)?.diagnosis?.status === "failed");
+    expect(failed.issues.find((i) => i.id === recurring.id)!.diagnosis).toMatchObject({ status: "failed", model: "AgentHub" });
+    expect(failed.issues.find((i) => i.id === recurring.id)!.diagnosis!.error).toContain("request_contradicts_agent");
+
+    const { client } = mockAgentHub(() => ({ body: agentHubRun(ANSWER, { warnings: ["no_session_id: the run had no continuity"] }) }), log);
+    const run = await client.run({ agentId: DIAGNOSIS_AGENT_ID, sessionId: "s", input: "x", idempotencyKey: "k" });
+    expect(run.warnings).toEqual(["no_session_id: the run had no continuity"]);
+    expect(warned.join("\n")).toContain("no_session_id");
+  });
+
+  it("treats a run that didn't complete as an error, with the run id", async () => {
+    const { client } = mockAgentHub(() => ({ body: agentHubRun("", { status: "failed", error: { code: "provider_timeout", message: "The provider timed out." } }) }));
+    const error = await client.run({ agentId: DIAGNOSIS_AGENT_ID, sessionId: "s", input: "x", idempotencyKey: "k" }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(AgentHubError);
+    expect(error).toMatchObject({ runId: "run_123" });
+    expect(String((error as Error).message)).toContain("The provider timed out.");
+  });
+
+  it("is on only with AGENTHUB_API_KEY, and honors AGENTHUB_BASE_URL", async () => {
+    expect(agentHubFromEnv(() => undefined)).toBeUndefined();
+    expect(agentHubFromEnv((name) => (name === "AGENTHUB_API_KEY" ? "  " : undefined))).toBeUndefined();
+    const urls: string[] = [];
+    const fetchImpl = (async (url: string) => {
+      urls.push(url);
+      return new Response(JSON.stringify(agentHubRun(ANSWER)), { status: 200 });
+    }) as typeof fetch;
+    const env: Record<string, string> = { AGENTHUB_API_KEY: "ah_live_x", AGENTHUB_BASE_URL: "https://hub.example/" };
+    const hub = agentHubFromEnv((name) => env[name], { fetchImpl })!;
+    await hub.run({ agentId: DIAGNOSIS_AGENT_ID, sessionId: "s", input: "x", idempotencyKey: "k" });
+    expect(urls).toEqual(["https://hub.example/v1/runs"]);
   });
 });

@@ -3,6 +3,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
 import { count } from "drizzle-orm";
+import { agentHubFromEnv } from "./agenthub";
 import { aiFromEnv, providerLabel } from "./ai";
 import { createApp } from "./app";
 import { clerkAuth } from "./clerk";
@@ -51,9 +52,12 @@ const ai = aiFromEnv(userEnv);
 console.info(
   ai
     ? `AI: ${providerLabel(ai.info.provider)}${ai.info.model ? `, ${ai.info.model}` : ""}, for Inbox diagnoses and the Arena.`
-    : "AI: no META_API_KEY, BASETEN_API_KEY or OPENROUTER_API_KEY set, so Inbox diagnoses and Arena replays are off. See .env.example.",
+    : "AI: no META_API_KEY, BASETEN_API_KEY or OPENROUTER_API_KEY set, so Arena replays are off, and Inbox diagnoses too unless AGENTHUB_API_KEY is set. See .env.example.",
 );
-const ctx = { db, live, localMode, signups, defaultProjectId: projectId, log: console, chat: ai?.chat, ai: ai?.info, clerk };
+// Hosted Lucid: Inbox diagnoses run on Lucid's agent on AgentHub (see agenthub.ts).
+const agentHub = agentHubFromEnv(userEnv, { log: console });
+if (agentHub) console.info("AgentHub: Inbox diagnoses run on the Lucid Failure Analyst agent.");
+const ctx = { db, live, localMode, signups, defaultProjectId: projectId, log: console, chat: ai?.chat, ai: ai?.info, clerk, agentHub };
 console.info(
   localMode
     ? "Mode: local (no sign-in, this machine only)"

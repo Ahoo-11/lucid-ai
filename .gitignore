@@ -9,5 +9,6 @@ dist/
 coverage/
 video/
 __pycache__/
-# Machine-specific dev server configs (absolute paths)
-.claude/
+# Machine-specific dev server configs (absolute paths); skills are shared
+.claude/*
+!.claude/skills/

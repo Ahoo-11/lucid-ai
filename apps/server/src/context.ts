@@ -1,3 +1,4 @@
+import type { AgentHubClient } from "./agenthub";
 import type { AiInfo } from "./ai";
 import type { ClerkAuth } from "./clerk";
 import type { Db } from "./db";
@@ -26,6 +27,11 @@ export type AppContext = {
   chat?: ChatClient;
   /** Which provider and model `chat` reaches (see ai.ts). */
   ai?: AiInfo;
+  /**
+   * Lucid's agents on AgentHub (AGENTHUB_API_KEY). When set, Inbox diagnoses
+   * run there instead of on `chat`; unset in local and self-hosted mode.
+   */
+  agentHub?: AgentHubClient;
 };
 
 /** keyId: the key an ingest request came with ("local" without one), which tells machines apart. */

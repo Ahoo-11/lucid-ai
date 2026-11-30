@@ -571,7 +571,7 @@ export function apiRoutes(ctx: AppContext) {
       }),
     );
     // While grouping, diagnoses wait; while rating, the order may change: the dashboard asks again soon.
-    return c.json({ issues: shown, diagnosisModel: explainer.enabled ? ctx.ai?.model : null, autoDiagnose, grouping: joining || linker.busy(projectId), rating });
+    return c.json({ issues: shown, diagnosisModel: explainer.label, autoDiagnose, grouping: joining || linker.busy(projectId), rating });
   });
 
   // Testing a fix: the decisions where it went wrong, replayed with it added. Nothing reaches an agent without a pass.
@@ -666,7 +666,7 @@ export function apiRoutes(ctx: AppContext) {
   app.post("/issues/:id/diagnose", async (c) => {
     // JSON only: a cross-site form can't send it, so no one can spend credits on your behalf.
     if (!(c.req.header("content-type") ?? "").includes("application/json")) return c.json({ error: "Send JSON" }, 415);
-    if (!explainer.enabled) return c.json({ error: "Diagnoses need a model key: set BASETEN_API_KEY for the Lucid server." }, 409);
+    if (!explainer.enabled) return c.json({ error: "Diagnoses need AGENTHUB_API_KEY, or a model key (META_API_KEY, BASETEN_API_KEY or OPENROUTER_API_KEY), for the Lucid server." }, 409);
     const projectId = c.get("projectId");
     const issue = await findIssue(projectId, c.req.param("id"));
     if (!issue) return c.json({ error: "That problem isn't in the Inbox anymore." }, 404);
