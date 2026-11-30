@@ -5,6 +5,7 @@ import { modelContextWindow } from "@lucid/pricing";
 import { and, asc, count, desc, eq, gte, ilike, inArray, isNotNull, isNull, lt, max, or, sql, sum } from "drizzle-orm";
 import { Hono, type MiddlewareHandler } from "hono";
 import { streamSSE } from "hono/streaming";
+import { notLucidsOwnRun } from "../agenthub";
 import type { AppContext, AppEnv } from "../context";
 import { type CallInput, contextBreakdown, rebuildMessages } from "../contextBreakdown";
 import { conversationOf } from "../conversation";
@@ -381,7 +382,7 @@ export function apiRoutes(ctx: AppContext) {
       })
       .from(steps)
       .innerJoin(runs, eq(runs.id, steps.runId))
-      .where(and(eq(steps.projectId, projectId), eq(steps.status, "error")))
+      .where(and(eq(steps.projectId, projectId), eq(steps.status, "error"), notLucidsOwnRun))
       .orderBy(sql`${steps.startedAt} desc nulls last`)
       .limit(5000);
     type Group = {

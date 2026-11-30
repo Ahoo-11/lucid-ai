@@ -9,7 +9,9 @@
 //
 // Ids are the sender's own. Sending a run again with the same id updates it,
 // and a step is matched by its id (its position in the run when it has none),
-// so a sender can resend a run whenever its record changes.
+// so a sender can resend a run whenever its record changes. Steps left out of a
+// resend stay, so a run can be sent piece by piece; a sender that always sends
+// the whole record sets the run's `replaceSteps: true`, and they are removed.
 
 import type { NormalizedBatch, RunUpsert, SessionUpsert, Status, StepAttrs, StepKind, StepUpsert, Usage } from "@lucid/schema";
 import { firstLine, isRecord, num, str, toDate } from "../util";
@@ -79,6 +81,11 @@ function count(value: unknown, path: string) {
 function metadata(value: unknown, path: string) {
   if (value === undefined || value === null) return undefined;
   return record(value, path);
+}
+
+function flag(value: unknown, path: string) {
+  if (value === undefined || value === null) return undefined;
+  return typeof value === "boolean" ? value : fail(path, "must be true or false");
 }
 
 function usageOf(value: unknown, path: string): Usage | undefined {
@@ -180,6 +187,7 @@ export function normalizeRunBatch(payload: unknown): NormalizedBatch {
         model: str(run.model),
         systemPromptHash: str(run.systemPromptHash),
         metadata: metadata(run.metadata, `${path}.metadata`),
+        replaceSteps: flag(run.replaceSteps, `${path}.replaceSteps`),
       }),
     );
     const seen = new Set<string>();

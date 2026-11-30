@@ -6,8 +6,19 @@
 //
 // See .claude/skills/agenthub-integration/SKILL.md before changing this.
 
+import { sql } from "drizzle-orm";
+import { schema } from "./db";
+
 /** "Lucid Failure Analyst" in the Lucid project: writes Inbox diagnoses. */
 export const DIAGNOSIS_AGENT_ID = "j578ha427vy3ga65w8mfhsmx2d8k42x6";
+
+/**
+ * Leaves out the analyst's own runs, which AgentHub sends here like any other
+ * agent's. They stay in Runs and Usage, but are never made into problems: a
+ * diagnosis that failed would become one, and diagnosing that could fail too.
+ * AgentHub sets the agent's id itself, so an agent's name can't hide its runs.
+ */
+export const notLucidsOwnRun = sql`coalesce(${schema.runs.metadata}->>'agentId', '') <> ${DIAGNOSIS_AGENT_ID}`;
 
 export const AGENTHUB_BASE_URL = "https://agenthub.ahusam.com";
 

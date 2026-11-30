@@ -11,6 +11,7 @@
 
 import { createHash } from "node:crypto";
 import { and, asc, count, desc, eq, gt, gte, inArray, isNotNull, isNull, lte, ne, or, sql } from "drizzle-orm";
+import { notLucidsOwnRun } from "./agenthub";
 import type { AppContext } from "./context";
 import { schema } from "./db";
 import type { Hint } from "./insights";
@@ -427,6 +428,7 @@ export function createReviewer(ctx: AppContext) {
         .where(
           and(
             eq(runs.projectId, projectId),
+            notLucidsOwnRun,
             isNull(runs.scannedAt),
             gte(runs.startedAt, new Date(now - 7 * DAY)),
             or(and(ne(runs.status, "running"), lte(sql`coalesce(${runs.endedAt}, ${runs.startedAt})`, new Date(now - SETTLE_MS))), lte(runs.startedAt, new Date(now - HOUR))),
@@ -462,7 +464,7 @@ export function createReviewer(ctx: AppContext) {
         })
         .from(runFindings)
         .innerJoin(runs, eq(runs.id, runFindings.runId))
-        .where(and(eq(runFindings.projectId, projectId), eq(runFindings.status, "confirmed")))
+        .where(and(eq(runFindings.projectId, projectId), eq(runFindings.status, "confirmed"), notLucidsOwnRun))
         .orderBy(sql`${runs.startedAt} desc nulls last`)
         .limit(2000);
       const groups = new Map<string, Omit<FindingIssue, "id" | keyof Hint> & { key: string; subject: string }>();

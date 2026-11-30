@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { DIAGNOSIS_AGENT_ID } from "../src/agenthub";
 import { MUSE_SPARK } from "../src/ai";
 import { createApp } from "../src/app";
 import type { AppContext } from "../src/context";
@@ -180,5 +181,32 @@ describe("problems no step reported", () => {
     const done = await until(issues, (all) => (all.find((i) => i.id === loop.id) as unknown as { fixTest: { status: string } }).fixTest.status !== "running");
     // These decisions recorded no request, so there's nothing to replay; it says so instead of guessing.
     expect((done.find((i) => i.id === loop.id) as unknown as { fixTest: { status: string; reason: string } }).fixTest).toMatchObject({ status: "untestable" });
+  });
+});
+
+describe("Lucid's own agent", () => {
+  it("is kept in Runs but never made into a problem to diagnose", async () => {
+    const { db, call, issues, run } = await setup();
+    const own = { harness: "agenthub:Lucid Failure Analyst", metadata: { agentId: DIAGNOSIS_AGENT_ID } };
+    await run(own, looping(4));
+    await run({ ...own, status: "error", errorCount: 1 }, [{ kind: "error", status: "error", error: "Provider overloaded" }]);
+    expect(await issues()).toEqual([]);
+    // Not looked at either: a suspected problem would spend a model check on it.
+    expect(await db.select().from(schema.runFindings)).toEqual([]);
+    expect(((await call("GET", "/api/runs")).body.runs as unknown[]).length).toBe(2);
+  });
+
+  it("drops out of the Inbox even where a problem was already found in it", async () => {
+    const { db, projectId, issues, run } = await setup();
+    const runId = await run({ harness: "agenthub:Lucid Failure Analyst", metadata: { agentId: DIAGNOSIS_AGENT_ID } });
+    await db.insert(schema.runFindings).values({ projectId, runId, kind: "loop", status: "confirmed", subject: "terminal", evidence: "Found before." });
+    expect(await issues()).toEqual([]);
+  });
+
+  it("is known by its id, so another agent with its name is still looked at", async () => {
+    const { issues, run } = await setup();
+    await run({ harness: "agenthub:Lucid Failure Analyst", metadata: { agentId: "another" } }, looping(4));
+    await run({}, [{ kind: "tool", toolName: "send_email", status: "error", error: "SMTP refused the login" }]);
+    expect((await issues()).map((issue) => issue.harness).sort()).toEqual(["agenthub:Lucid Failure Analyst", "hermes"]);
   });
 });

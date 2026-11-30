@@ -8,11 +8,11 @@
 
 import { createHash, randomUUID } from "node:crypto";
 import type { NormalizedBatch, RunUpsert, SessionUpsert, StepUpsert } from "@lucid/schema";
-import { type SQL, inArray, sql } from "drizzle-orm";
+import { type SQL, and, eq, inArray, notInArray, sql } from "drizzle-orm";
 import { type Db, schema } from "./db";
 import { priceStep } from "./pricing";
 
-const { blobs, runs, sessions, steps } = schema;
+const { blobs, runFindings, runs, sessions, steps } = schema;
 const PREVIEW = 280;
 const FALLBACK_NAMES = ["Tool", "LLM call"];
 
@@ -254,6 +254,19 @@ export async function writeBatch(db: Db, projectId: string, batch: NormalizedBat
           await tx.update(steps).set(priced).where(sql`${steps.id} = ${row.id}`);
         }
       }
+    }
+
+    // A run sent as its whole record: steps of an earlier send that are no longer
+    // in it would be counted on top. One sent with no steps at all keeps what it has.
+    for (const run of runList) {
+      if (!run.replaceSteps) continue;
+      const kept = [...new Set(batch.steps.filter((step) => step.runExternalId === run.externalId).map((step) => step.externalId))];
+      if (!kept.length) continue;
+      const gone = await tx
+        .delete(steps)
+        .where(and(eq(steps.runId, runIds.get(run.externalId)!), notInArray(steps.externalId, kept)))
+        .returning({ id: steps.id });
+      if (gone.length) await tx.update(runFindings).set({ stepId: null }).where(inArray(runFindings.stepId, gone.map((step) => step.id)));
     }
 
     // Shared payloads under the source's own key (e.g. "tools:hermes:<hash>").

@@ -58,6 +58,8 @@ export type RunUpsert = {
   model?: string;
   systemPromptHash?: string;
   metadata?: Record<string, unknown>;
+  /** The batch holds all of this run's steps: any other it already has is removed. */
+  replaceSteps?: boolean;
 };
 
 export type StepUpsert = {

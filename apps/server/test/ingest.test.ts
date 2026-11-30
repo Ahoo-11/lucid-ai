@@ -439,6 +439,35 @@ describe("runs as JSON", () => {
     ]);
   });
 
+  it("drops an earlier send's steps from a run sent whole, and only then", async () => {
+    const env = await setup();
+    const llm = (id: string, costUsd?: number) => ({ id, kind: "llm", model: "gpt-4o", usage: { inputTokens: 100, outputTokens: 5 }, costUsd });
+    const send = (extra: Record<string, unknown>) =>
+      env.post("/v1/runs", { harness: "agenthub:Bot", runs: [{ id: "r1", input: "hi", status: "error", ...extra }, { id: "r2", input: "other", steps: [llm("model", 0.001)] }] });
+    const read = async (name: string) => {
+      const row = (await env.get<{ runs: RunRow[] }>("/api/runs")).runs.find((r) => r.name === name)!;
+      return { row, steps: (await env.get<Detail>(`/api/runs/${row.id}`)).steps };
+    };
+
+    // The same run, first as one total, then call by call.
+    await send({ steps: [llm("model", 0.004)] });
+    const before = await read("hi");
+    const [step] = await env.db.select().from(schema.steps).where(eq(schema.steps.runId, before.row.id));
+    await env.db.insert(schema.runFindings).values({ projectId: env.projectId, runId: before.row.id, kind: "cost", status: "confirmed", subject: "hi", evidence: "e", stepId: step!.id });
+    await send({ replaceSteps: true, steps: [llm("round-1", 0.004)] });
+    const after = await read("hi");
+    expect(after.steps.map((s) => s.externalId)).toEqual(["round-1"]);
+    expect(after.row).toMatchObject({ llmCallCount: 1 });
+    expect(after.row.costUsd).toBeCloseTo(0.004);
+    expect((await env.db.select().from(schema.runFindings))[0]!.stepId).toBeNull();
+    expect((await read("other")).steps.map((s) => s.externalId)).toEqual(["model"]);
+
+    // Without the flag a run can be sent piece by piece; with it but no steps, nothing is lost.
+    await send({ steps: [llm("round-2", 0.001)] });
+    await send({ replaceSteps: true, steps: [] });
+    expect((await read("hi")).steps.map((s) => s.externalId).sort()).toEqual(["round-1", "round-2"]);
+  });
+
   it("puts a failed run's error in the Inbox", async () => {
     const env = await setup();
     await env.post("/v1/runs", {
@@ -456,6 +485,7 @@ describe("runs as JSON", () => {
     const cases: [unknown, string][] = [
       [{}, "runs is required and must be an array"],
       [{ runs: [{ input: "hi" }] }, "runs[0].id is required"],
+      [{ runs: [{ id: "r", replaceSteps: "yes" }] }, "runs[0].replaceSteps must be true or false"],
       [{ runs: [run({ status: "done" })] }, "runs[0].status must be one of: running, ok, error"],
       [{ runs: [run({ steps: [{ kind: "thought" }] })] }, "runs[0].steps[0].kind must be one of"],
       [{ runs: [run({ startedAt: "yesterday-ish" })] }, "runs[0].startedAt must be an ISO date"],
