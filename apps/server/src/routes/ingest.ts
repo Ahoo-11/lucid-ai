@@ -12,6 +12,7 @@ import {
   initialClaudeTranscriptState,
   normalizeClaudeTranscript,
   normalizeRunBatch,
+  withoutContextTexts,
 } from "@lucid/normalize";
 import { and, eq, inArray } from "drizzle-orm";
 import { type Context, Hono } from "hono";
@@ -180,7 +181,7 @@ export function ingestRoutes(ctx: AppContext, ingest: Ingest) {
       if (error instanceof RunBatchError) throw new HttpError(400, error.message);
       throw error;
     }
-    const { rawId, payload } = await store(projectId, "sdk", harness, body);
+    const { rawId, payload } = await store(projectId, "sdk", harness, body, withoutContextTexts);
     const runIds = await commit(projectId, rawId, () => batchFor("sdk", harness, payload)!, harness);
     return c.json({ runs: runIds.length });
   });

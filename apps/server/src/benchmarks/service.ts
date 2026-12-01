@@ -14,7 +14,7 @@ import { judgeInput, parseChecks, scoreOfChecks } from "./judge";
 import { DEFAULT_QUESTIONS, type Question, cleanQuestion } from "./questions";
 import { type TrialResult, ranking } from "./results";
 
-const { benchmarkItems, benchmarkQuestions, benchmarkSetups, benchmarkTrials, benchmarks, runs } = schema;
+const { benchmarkAgents, benchmarkItems, benchmarkQuestions, benchmarkSetups, benchmarkTrials, benchmarks, runs } = schema;
 
 export class BenchmarkError extends Error {
   constructor(
@@ -173,6 +173,7 @@ export async function createBenchmark(ctx: AppContext, projectId: string, input:
     await tx.insert(benchmarks).values({ id, projectId, name: text(input.name).slice(0, 120) || `${rows.map((row) => row.label).join(" vs ")}`.slice(0, 120), repeats, budgetUsd });
     await tx.insert(benchmarkItems).values(items);
     await tx.insert(benchmarkSetups).values(rows);
+    await tx.insert(benchmarkAgents).values(rows.map(({ agentId }) => ({ agentId }))).onConflictDoNothing();
     await tx.insert(benchmarkTrials).values(trials);
   });
   drive(ctx, id);
@@ -270,10 +271,12 @@ async function run(ctx: AppContext, id: string) {
 
 /** What has been spent, and whether what is under way leaves room for one more. */
 async function withinBudget(ctx: AppContext, benchmark: typeof benchmarks.$inferSelect, open: number) {
-  const { spent, finished } = await spending(ctx, benchmark.id);
-  const each = finished ? spent / finished : 0;
+  const { spent, latest, finished } = await spending(ctx, benchmark.id);
+  const each = finished ? latest / finished : 0;
   return spent + each * (open + 1) <= benchmark.budgetUsd;
 }
+
+/** `latest` is what the trials' latest attempts cost; `spent` adds every attempt before them. */
 
 async function spending(ctx: AppContext, id: string) {
   const [row] = await ctx.db
@@ -283,7 +286,23 @@ async function spending(ctx: AppContext, id: string) {
     })
     .from(benchmarkTrials)
     .where(eq(benchmarkTrials.benchmarkId, id));
-  return { spent: row?.spent ?? 0, finished: row?.finished ?? 0 };
+  const [benchmark] = await ctx.db.select({ earlier: benchmarks.earlierUsd }).from(benchmarks).where(eq(benchmarks.id, id));
+  const latest = row?.spent ?? 0;
+  return { spent: latest + (benchmark?.earlier ?? 0), latest, finished: row?.finished ?? 0 };
+}
+
+/** Keeps what an attempt cost once the trial no longer holds it. */
+const addEarlier = (db: Pick<AppContext["db"], "update">, id: string, usd: number) =>
+  db.update(benchmarks).set({ earlierUsd: sql`${benchmarks.earlierUsd} + ${usd}` }).where(eq(benchmarks.id, id));
+
+/** What a run cost that Lucid stopped following: as AgentHub says, or the charge for a run nobody knows the cost of. */
+async function costAfter(ctx: AppContext, runId: string) {
+  try {
+    const run = await ctx.benchmarks!.hub.read(runId);
+    return run.status === "running" ? UNKNOWN_COST_USD : costOf(run);
+  } catch {
+    return UNKNOWN_COST_USD;
+  }
 }
 
 function costOf(run: HubRun) {
@@ -334,16 +353,22 @@ async function finishRun(ctx: AppContext, benchmarkId: string, runId: string): P
 const reasonOf = (error: unknown) => (error instanceof Error ? error.message : String(error)).slice(0, 1000);
 
 /** Saves to the trial as this attempt knew it. Once it is tried again, what the old attempt says is ignored. */
-const saver = (ctx: AppContext, trial: Trial) => (values: Partial<Trial>) =>
-  ctx.db.update(benchmarkTrials).set(values).where(and(eq(benchmarkTrials.id, trial.id), eq(benchmarkTrials.attempt, trial.attempt)));
+const saver = (ctx: AppContext, trial: Trial) => async (values: Partial<Trial>) => {
+  const rows = await ctx.db
+    .update(benchmarkTrials)
+    .set(values)
+    .where(and(eq(benchmarkTrials.id, trial.id), eq(benchmarkTrials.attempt, trial.attempt)))
+    .returning({ id: benchmarkTrials.id });
+  return rows.length > 0;
+};
 
 async function runTrial(ctx: AppContext, benchmarkId: string, trial: Trial, agentId: string, item: typeof benchmarkItems.$inferSelect) {
   const { db } = ctx;
   const save = saver(ctx, trial);
   let output = trial.output;
   if (trial.status !== "done") {
+    let runId = trial.runId;
     try {
-      let runId = trial.runId;
       if (!runId) {
         await save({ status: "running", startedAt: new Date() });
         runId = await startRun(ctx, {
@@ -354,9 +379,14 @@ async function runTrial(ctx: AppContext, benchmarkId: string, trial: Trial, agen
           idempotencyKey: `benchmark:${trial.id}:${trial.attempt}`,
           metadata: { benchmarkId, trialId: trial.id, repeat: trial.repeat },
         });
-        await save({ runId });
-        // Stopped while it was starting: nobody will read this run.
-        if (await isCutShort(ctx, benchmarkId)) return void (await ctx.benchmarks!.hub.cancel(runId).catch(() => undefined));
+        const held = await save({ runId });
+        // Stopped while it was starting: nobody will read this run. If the trial
+        // didn't hold it yet, stopping couldn't count what it cost.
+        if (await isCutShort(ctx, benchmarkId)) {
+          await ctx.benchmarks!.hub.cancel(runId).catch(() => undefined);
+          if (!held) await addEarlier(db, benchmarkId, await costAfter(ctx, runId));
+          return;
+        }
       }
       const result = await finishRun(ctx, benchmarkId, runId);
       if (!result) return;
@@ -378,7 +408,8 @@ async function runTrial(ctx: AppContext, benchmarkId: string, trial: Trial, agen
       if (result.status !== "completed") return;
     } catch (error) {
       ctx.log.warn(`[benchmarks] trial ${trial.id} failed: ${reasonOf(error)}`);
-      await save({ status: "error", error: reasonOf(error), finishedAt: new Date() });
+      // A run that started may have been paid for, even when Lucid couldn't read how it ended.
+      await save({ status: "error", error: reasonOf(error), finishedAt: new Date(), ...(runId ? { costUsd: await costAfter(ctx, runId) } : {}) });
       return;
     }
   }
@@ -390,9 +421,10 @@ async function judge(ctx: AppContext, benchmarkId: string, trial: Trial, item: t
   let spent = 0;
   // One more try for a reply that can't be read: models are usually right the second time.
   for (let attempt = 1; attempt <= 2; attempt++) {
+    let runId: string | null = null;
     try {
       const key = `${trial.id}:${trial.attempt}:${attempt}`;
-      const runId = await startRun(ctx, {
+      runId = await startRun(ctx, {
         agentId: BENCHMARK_JUDGE_AGENT_ID,
         input: judgeInput(item.prompt, item.criteria, trial.output!),
         sessionId: `benchmark-judge-${key}`,
@@ -411,6 +443,7 @@ async function judge(ctx: AppContext, benchmarkId: string, trial: Trial, item: t
       await save({ judgeCostUsd: spent, judgeError: attempt === 2 ? (result.error ?? "The judge's reply couldn't be read.").slice(0, 1000) : null });
     } catch (error) {
       ctx.log.warn(`[benchmarks] judging trial ${trial.id} failed: ${reasonOf(error)}`);
+      if (runId) spent += await costAfter(ctx, runId);
       await save({ judgeError: reasonOf(error), judgeCostUsd: spent || null });
       return;
     }
@@ -434,12 +467,23 @@ export async function stopBenchmark(ctx: AppContext, projectId: string, id: stri
     .from(benchmarkTrials)
     .where(and(eq(benchmarkTrials.benchmarkId, id), eq(benchmarkTrials.status, "running")));
   await Promise.all(running.map(({ runId }) => (runId ? hub.cancel(runId).catch(() => undefined) : undefined)));
-  // A cancelled run answers nothing, so continuing later starts these again.
+  // A cancelled run answers nothing, so continuing later starts these again. What
+  // it read until then was still paid for.
   for (const trial of running) {
-    await ctx.db
-      .update(benchmarkTrials)
-      .set({ status: "pending", runId: null, attempt: sql`${benchmarkTrials.attempt} + 1` })
-      .where(and(eq(benchmarkTrials.id, trial.id), eq(benchmarkTrials.status, "running")));
+    const runId = await ctx.db.transaction(async (tx) => {
+      const [row] = await tx
+        .select({ runId: benchmarkTrials.runId })
+        .from(benchmarkTrials)
+        .where(and(eq(benchmarkTrials.id, trial.id), eq(benchmarkTrials.status, "running")))
+        .for("update");
+      if (!row) return null;
+      await tx
+        .update(benchmarkTrials)
+        .set({ status: "pending", runId: null, attempt: sql`${benchmarkTrials.attempt} + 1` })
+        .where(eq(benchmarkTrials.id, trial.id));
+      return row.runId;
+    });
+    if (runId) await addEarlier(ctx.db, id, await costAfter(ctx, runId));
   }
 }
 
@@ -470,14 +514,25 @@ export async function retryFailed(ctx: AppContext, projectId: string, id: string
   const row = await find(ctx, projectId, id);
   if (row.status === "running") throw new BenchmarkError(409, "Wait for this benchmark to finish first.");
   await waitUntilIdle(id);
-  await ctx.db
-    .update(benchmarkTrials)
-    .set({ status: "pending", runId: null, error: null, output: null, finishedAt: null, attempt: sql`${benchmarkTrials.attempt} + 1` })
-    .where(and(eq(benchmarkTrials.benchmarkId, id), eq(benchmarkTrials.status, "error")));
-  await ctx.db
-    .update(benchmarkTrials)
-    .set({ judgeError: null, attempt: sql`${benchmarkTrials.attempt} + 1` })
-    .where(and(eq(benchmarkTrials.benchmarkId, id), eq(benchmarkTrials.status, "done"), sql`${benchmarkTrials.judgeError} is not null`));
+  const failed = and(eq(benchmarkTrials.benchmarkId, id), eq(benchmarkTrials.status, "error"));
+  const unjudged = and(eq(benchmarkTrials.benchmarkId, id), eq(benchmarkTrials.status, "done"), sql`${benchmarkTrials.judgeError} is not null`);
+  await ctx.db.transaction(async (tx) => {
+    // What the next attempt replaces was paid for: it moves to the benchmark, so the limit still counts it.
+    const [answers] = await tx
+      .select({ usd: sql<number>`coalesce(sum(coalesce(${benchmarkTrials.costUsd}, 0) + coalesce(${benchmarkTrials.judgeCostUsd}, 0)), 0)::float8` })
+      .from(benchmarkTrials)
+      .where(failed);
+    const [judging] = await tx.select({ usd: sql<number>`coalesce(sum(${benchmarkTrials.judgeCostUsd}), 0)::float8` }).from(benchmarkTrials).where(unjudged);
+    await addEarlier(tx, id, (answers?.usd ?? 0) + (judging?.usd ?? 0));
+    await tx
+      .update(benchmarkTrials)
+      .set({ status: "pending", runId: null, error: null, output: null, finishedAt: null, costUsd: null, judgeCostUsd: null, attempt: sql`${benchmarkTrials.attempt} + 1` })
+      .where(failed);
+    await tx
+      .update(benchmarkTrials)
+      .set({ judgeError: null, judgeCostUsd: null, attempt: sql`${benchmarkTrials.attempt} + 1` })
+      .where(unjudged);
+  });
   await restart(ctx, id);
 }
 
@@ -518,7 +573,7 @@ export async function listBenchmarks(ctx: AppContext, projectId: string) {
       setups: n?.setups ?? 0,
       trials: n?.total ?? 0,
       finished: n?.finished ?? 0,
-      spentUsd: n?.spent ?? 0,
+      spentUsd: (n?.spent ?? 0) + row.earlierUsd,
       budgetUsd: row.budgetUsd,
     };
   });

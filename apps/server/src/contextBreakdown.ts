@@ -11,7 +11,15 @@
 export const CONTEXT_PARTS = ["tools", "system", "history", "request", "work"] as const;
 export type ContextPartKey = (typeof CONTEXT_PARTS)[number];
 
-export type ContextItem = { label: string; tokens: number };
+export type ContextItem = {
+  label: string;
+  tokens: number;
+  /** Where its text is kept, when it was recorded; what is known about it, when it wasn't. */
+  ref?: string;
+  note?: string;
+  /** Only the beginning of its text was kept. */
+  truncated?: boolean;
+};
 export type ContextPart = {
   key: ContextPartKey;
   tokens: number;
@@ -29,6 +37,8 @@ export type ContextBreakdown = {
   uncaptured: number;
   /** Of `calls`, how many were rebuilt from the conversation (see rebuildMessages): instructions and tool definitions aren't in them. */
   rebuilt: number;
+  /** The sender measured the prompt itself, part by part, with the texts. */
+  recorded?: boolean;
   /** Fitted to provider token counts; false when no call reported any (then it's all estimates). */
   measured: boolean;
   total: number;
@@ -62,6 +72,7 @@ const MESSAGE_OVERHEAD = 4;
 /** Providers bill an image by its size, not its base64 length; this is a typical one. */
 const IMAGE_TOKENS = 1000;
 const MAX_ITEMS = 8;
+const MAX_RECORDED_ITEMS = 60;
 const ADDED_MIN = 8;
 const CUT = /…\[truncated by Lucid\]|<\w+ depth limit>/;
 const LESSONS = "Lessons from your owner, via Lucid";
@@ -320,6 +331,121 @@ export function contextBreakdown(calls: CallInput[], typed: string | null): Cont
     newTokens: parts.reduce((sum, part) => sum + part.newTokens, 0),
     wrote: Math.round(typed ? estimate(typed) : split.length ? parts.find((part) => part.key === "request")!.tokens / split.length : 0),
     parts,
+    perCall,
+  };
+}
+
+// ── Measured by the sender ────────────────────────────────────────────────
+
+type RecordedPart = { category: string; label: string; tokens: number; ref?: string; note?: string; truncated?: boolean };
+
+const num = (value: unknown) => (typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0);
+
+/** Tool results say only that they are one; the calls before them say whose, in order. */
+function nameResults(parts: RecordedPart[]) {
+  const waiting: string[] = [];
+  return parts.map((part) => {
+    const call = /^Tool call: (.+?)( \(earlier turn\))?$/.exec(part.label);
+    if (call) waiting.push(call[1]!);
+    const result = /^Tool result( \(earlier turn\))?$/.exec(part.label);
+    const name = result ? waiting.shift() : undefined;
+    return name ? { ...part, label: `Result of ${name}${result![1] ?? ""}` } : part;
+  });
+}
+
+/**
+ * The breakdown of a run whose sender measured its prompt: what the last call
+ * read in order, and the size of every call. Everything but the messages is
+ * sent with each call. The messages grow, so an earlier call read as many of
+ * them as fit its size.
+ */
+export function recordedBreakdown(value: unknown, typed: string | null): ContextBreakdown | null {
+  if (!isRecord(value) || !Array.isArray(value.parts)) return null;
+  const parts: RecordedPart[] = value.parts.filter(isRecord).flatMap((part) => {
+    const tokens = num(part.tokens);
+    if (!tokens || typeof part.label !== "string") return [];
+    return [{
+      category: String(part.category ?? ""),
+      label: part.label,
+      tokens,
+      ...(typeof part.ref === "string" ? { ref: part.ref } : {}),
+      ...(typeof part.note === "string" ? { note: part.note } : {}),
+      ...(part.truncated === true ? { truncated: true } : {}),
+    }];
+  });
+  if (!parts.length) return null;
+
+  const setup = parts.filter((part) => part.category !== "messages");
+  const messages = nameResults(parts.filter((part) => part.category === "messages"));
+  let request = -1;
+  messages.forEach((part, i) => {
+    if (/^User (?:prompt|message)$/.test(part.label)) request = i;
+  });
+  const setupTokens = setup.reduce((sum, part) => sum + part.tokens, 0);
+  const everything = parts.reduce((sum, part) => sum + part.tokens, 0);
+  const reported = (Array.isArray(value.calls) ? value.calls : []).filter(isRecord)
+    .map((call) => ({ input: num(call.inputTokens), cached: num(call.cachedInputTokens) }))
+    .filter((call) => call.input > 0);
+  const calls = reported.length ? reported : [{ input: everything, cached: 0 }];
+
+  const entries = [
+    ...setup.map((part) => ({ part, key: (part.category === "system_tools" || part.category === "mcp_tools" ? "tools" : "system") as ContextPartKey })),
+    ...messages.map((part, i) => ({ part, key: (i < request ? "history" : i === request ? "request" : "work") as ContextPartKey })),
+  ];
+  // Tools come before the rest of the setup in a prompt, and the cache holds its start.
+  const order = [...entries.keys()].sort((a, b) => Number(entries[a]!.key !== "tools") - Number(entries[b]!.key !== "tools") || a - b);
+  const sums = entries.map(() => ({ tokens: 0, fresh: 0 }));
+  const other = { tokens: 0, fresh: 0 };
+  const perCall: ContextBreakdown["perCall"] = [];
+
+  calls.forEach((call, c) => {
+    const cached = Math.min(call.cached, call.input);
+    perCall.push({ stepId: `call-${c + 1}`, tokens: Math.round(call.input), cached: Math.round(cached) });
+    // A call too small to hold the setup was not the agent's own (a web search's model, say).
+    if (call.input < setupTokens / 2) {
+      other.tokens += call.input;
+      other.fresh += call.input - cached;
+      return;
+    }
+    let read = Math.max(0, request + 1);
+    let size = setupTokens + messages.slice(0, read).reduce((sum, part) => sum + part.tokens, 0);
+    while (read < messages.length && (c === calls.length - 1 || size + messages[read]!.tokens / 2 <= call.input)) size += messages[read++]!.tokens;
+    const scale = size ? call.input / size : 0;
+    let at = 0;
+    for (const i of order) {
+      if (i >= setup.length + read) continue;
+      const tokens = entries[i]!.part.tokens * scale;
+      sums[i]!.tokens += tokens;
+      sums[i]!.fresh += Math.max(0, at + tokens - Math.max(at, cached));
+      at += tokens;
+    }
+  });
+
+  const out = CONTEXT_PARTS.map((key) => {
+    const mine = entries.flatMap((entry, i) => (entry.key === key ? [{ part: entry.part, sum: sums[i]! }] : []));
+    const items: ContextItem[] = mine
+      .map(({ part: { label, ref, note, truncated }, sum }) => ({ label, tokens: Math.round(sum.tokens), ...(ref ? { ref } : {}), ...(note ? { note } : {}), ...(truncated ? { truncated } : {}) }))
+      .filter((item) => item.tokens > 0);
+    if (key === "work" && other.tokens) items.push({ label: "Other model calls", tokens: Math.round(other.tokens) });
+    const extra = key === "work" ? other : { tokens: 0, fresh: 0 };
+    return {
+      key,
+      tokens: Math.round(mine.reduce((sum, item) => sum + item.sum.tokens, extra.tokens)),
+      newTokens: Math.round(mine.reduce((sum, item) => sum + item.sum.fresh, extra.fresh)),
+      items: items.sort((a, b) => b.tokens - a.tokens).slice(0, MAX_RECORDED_ITEMS),
+      cut: false,
+    };
+  });
+  return {
+    calls: calls.length,
+    uncaptured: 0,
+    rebuilt: 0,
+    recorded: true,
+    measured: value.basis !== "estimated" && reported.length > 0,
+    total: out.reduce((sum, part) => sum + part.tokens, 0),
+    newTokens: out.reduce((sum, part) => sum + part.newTokens, 0),
+    wrote: Math.round(typed ? estimate(typed) : request >= 0 ? messages[request]!.tokens : 0),
+    parts: out,
     perCall,
   };
 }

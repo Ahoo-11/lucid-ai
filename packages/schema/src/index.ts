@@ -104,6 +104,13 @@ export type StepAttrs = {
   extra?: Record<string, unknown>;
 };
 
+/** A run's prompt part by part as its sender measured it: every call's size, and what the last one read in order. Texts are blobs. */
+export type RecordedContext = {
+  basis: "reported" | "estimated";
+  calls: { inputTokens: number; cachedInputTokens: number }[];
+  parts: { category: string; label: string; tokens: number; ref?: string; truncated?: boolean; note?: string }[];
+};
+
 export type NormalizedBatch = {
   sessions: SessionUpsert[];
   runs: RunUpsert[];

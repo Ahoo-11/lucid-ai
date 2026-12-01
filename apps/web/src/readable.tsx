@@ -244,6 +244,11 @@ export function Code({ text, className }: { text: string; className?: string }) 
   );
 }
 
+/** A piece of a prompt, word for word. JSON is laid out, and a tool's result loses its wrapping. */
+export function Prompt({ text }: { text: string }) {
+  return <Code text={readToolResult(text).text || text} />;
+}
+
 export function ResultText({ text, className }: { text: string; className?: string }) {
   const result = readToolResult(text);
   return (

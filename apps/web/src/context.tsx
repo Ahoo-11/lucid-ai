@@ -1,8 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
 import { ChevronDown, ChevronRight, LoaderCircle, X } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
-import { type ContextBreakdown, type ContextPartKey, api } from "./api";
+import { type ContextBreakdown, type ContextItem, type ContextPartKey, api } from "./api";
 import { plural, tokens } from "./format";
+import { Prompt } from "./readable";
 import { percent } from "./tokens";
 import { LABEL, cx } from "./ui";
 
@@ -153,6 +154,48 @@ export function ContextDetails({ runId, largest, contextWindow }: { runId: strin
   return <Breakdown data={data} largest={largest} contextWindow={contextWindow} />;
 }
 
+const canOpen = (item: ContextItem) => !!item.ref || !!item.note;
+
+/** One piece of the prompt. A click shows its words, or why they aren't there. */
+function Item({ item }: { item: ContextItem }) {
+  const [open, setOpen] = useState(false);
+  if (!canOpen(item)) {
+    return (
+      <li className="flex items-baseline gap-3 pl-[18px]">
+        <span className="min-w-0 flex-1 truncate" title={item.label}>
+          {item.label}
+        </span>
+        <span className="tabular-nums">{tokens(item.tokens)}</span>
+      </li>
+    );
+  }
+  return (
+    <li>
+      <button type="button" onClick={() => setOpen(!open)} aria-expanded={open} className="flex w-full items-baseline gap-1 rounded-md py-0.5 text-left hover:text-zinc-950 dark:hover:text-white">
+        {open ? <ChevronDown className="size-3.5 shrink-0 self-center text-zinc-400" /> : <ChevronRight className="size-3.5 shrink-0 self-center text-zinc-400" />}
+        <span className="min-w-0 flex-1 truncate" title={item.label}>
+          {item.label}
+        </span>
+        <span className="tabular-nums">{tokens(item.tokens)}</span>
+      </button>
+      {open && (
+        <div className="mt-1 mb-2 space-y-1.5 pl-[18px]">
+          {item.note && <p className="leading-relaxed text-zinc-500 dark:text-zinc-400">{item.note}</p>}
+          {item.ref && <ItemText hash={item.ref} />}
+          {item.truncated && <p className="text-amber-700 dark:text-amber-400">Only the beginning was recorded.</p>}
+        </div>
+      )}
+    </li>
+  );
+}
+
+function ItemText({ hash }: { hash: string }) {
+  const query = useQuery({ queryKey: ["blob", hash], queryFn: () => api.blob(hash), staleTime: Infinity });
+  if (query.isPending) return <p className="text-zinc-500">Loading…</p>;
+  if (query.isError) return <p className="text-rose-600">Its text is no longer kept.</p>;
+  return <Prompt text={query.data} />;
+}
+
 function Breakdown({ data, largest, contextWindow }: { data: ContextBreakdown; largest: number; contextWindow: number | null }) {
   const [openPart, setOpenPart] = useState<ContextPartKey | null>(null);
   const parts = data.parts.filter((part) => part.tokens > 0).sort((a, b) => b.tokens - a.tokens);
@@ -181,7 +224,7 @@ function Breakdown({ data, largest, contextWindow }: { data: ContextBreakdown; l
 
       <ul className="-mx-2 space-y-0.5">
         {parts.map((part) => {
-          const expandable = part.items.length > 1 || (part.items.length === 1 && part.key !== "request");
+          const expandable = part.items.length > 1 || (part.items.length === 1 && (part.key !== "request" || canOpen(part.items[0]!)));
           const isOpen = openPart === part.key;
           const listed = part.items.reduce((sum, item) => sum + item.tokens, 0);
           return (
@@ -204,13 +247,8 @@ function Breakdown({ data, largest, contextWindow }: { data: ContextBreakdown; l
               </button>
               {isOpen && (
                 <ul className="mt-0.5 mb-2 ml-7 space-y-1 border-l border-zinc-200 pr-7 pl-3 text-xs text-zinc-600 dark:border-white/10 dark:text-zinc-300">
-                  {part.items.map((item) => (
-                    <li key={item.label} className="flex items-baseline gap-3">
-                      <span className="min-w-0 flex-1 truncate" title={item.label}>
-                        {item.label}
-                      </span>
-                      <span className="tabular-nums">{tokens(item.tokens)}</span>
-                    </li>
+                  {part.items.map((item, i) => (
+                    <Item key={`${item.label}-${i}`} item={item} />
                   ))}
                   {part.tokens - listed > part.tokens * 0.02 && (
                     <li className="flex items-baseline gap-3 text-zinc-400">
@@ -264,6 +302,7 @@ function Breakdown({ data, largest, contextWindow }: { data: ContextBreakdown; l
               : "The agent's instructions and tools aren't in the chat, so the real calls were bigger."}
           </p>
         )}
+        {data.recorded && <p>The parts and their words are what the agent's platform recorded. Click a part to read it. Sizes are over all calls.</p>}
         <p>{data.measured ? "Sized from what was sent and fitted to the provider's token counts." : "Estimated from what was sent: the provider didn't report token counts."}</p>
       </div>
     </div>

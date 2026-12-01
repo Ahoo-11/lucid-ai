@@ -154,6 +154,7 @@ function SessionRow({ row }: { row: SessionListItem }) {
   const status = row.running ? "running" : row.failed ? "error" : "ok";
   const facts = [
     harnessLabel(row.harness),
+    row.framework,
     row.model,
     plural(row.requests, "request"),
     row.toolCallCount ? plural(row.toolCallCount, "tool call") : null,

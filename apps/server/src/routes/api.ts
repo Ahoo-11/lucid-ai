@@ -8,7 +8,7 @@ import { streamSSE } from "hono/streaming";
 import { runTitle } from "@lucid/normalize/readable";
 import { notLucidsOwnRun } from "../agenthub";
 import type { AppContext, AppEnv } from "../context";
-import { type CallInput, contextBreakdown, rebuildMessages } from "../contextBreakdown";
+import { type CallInput, contextBreakdown, rebuildMessages, recordedBreakdown } from "../contextBreakdown";
 import { conversationOf } from "../conversation";
 import { schema } from "../db";
 import { CLOSED, resolveAccount } from "../auth";
@@ -309,10 +309,20 @@ export function apiRoutes(ctx: AppContext) {
   app.get("/runs/:id/context", async (c) => {
     const projectId = c.get("projectId");
     const [run] = await db
-      .select({ id: runs.id, input: runs.input, sessionId: runs.sessionId, startedAt: runs.startedAt })
+      .select({ id: runs.id, input: runs.input, sessionId: runs.sessionId, startedAt: runs.startedAt, metadata: runs.metadata })
       .from(runs)
       .where(and(eq(runs.projectId, projectId), eq(runs.id, c.req.param("id"))));
     if (!run) return c.json({ error: "Run not found" }, 404);
+    // The sender measured the prompt itself (AgentHub does): nothing needs to be worked out from the chat.
+    const contextRef = run.metadata?.contextRef;
+    if (typeof contextRef === "string") {
+      const [row] = await db
+        .select({ content: blobs.content })
+        .from(blobs)
+        .where(and(eq(blobs.projectId, projectId), eq(blobs.hash, contextRef)));
+      const recorded = row && recordedBreakdown(parseJson(row.content), run.input);
+      if (recorded) return c.json(recorded);
+    }
     const stepRows = await db
       .select({
         externalId: steps.externalId,
@@ -754,6 +764,7 @@ export function apiRoutes(ctx: AppContext) {
         id: key,
         sessionId: sql<string | null>`min(${runs.sessionId})`,
         harness: sql<string>`min(${runs.harness})`,
+        framework: sql<string | null>`(array_agg(${runs.metadata}->>'framework' order by ${runs.startedAt} desc nulls last))[1]`,
         model: sql<string | null>`(array_agg(${runs.model} order by ${runs.startedAt} desc nulls last))[1]`,
         firstRequest: sql<string | null>`(array_agg(${runs.name} order by ${runs.startedAt} asc nulls last))[1]`,
         lastRequest: sql<string | null>`(array_agg(${runs.name} order by ${runs.startedAt} desc nulls last))[1]`,

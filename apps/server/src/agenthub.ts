@@ -24,7 +24,7 @@ export const BENCHMARK_JUDGE_AGENT_ID = "j574hpha23hjt25ccgz4svayn98k8ssr";
  */
 export const notLucidsOwnRun = sql`(
   coalesce(${schema.runs.metadata}->>'agentId', '') not in (${DIAGNOSIS_AGENT_ID}, ${BENCHMARK_JUDGE_AGENT_ID})
-  and not exists (select 1 from ${schema.benchmarkSetups} where ${schema.benchmarkSetups.agentId} = ${schema.runs.metadata}->>'agentId')
+  and not exists (select 1 from ${schema.benchmarkAgents} where ${schema.benchmarkAgents.agentId} = ${schema.runs.metadata}->>'agentId')
 )`;
 
 export const AGENTHUB_BASE_URL = "https://agenthub.ahusam.com";

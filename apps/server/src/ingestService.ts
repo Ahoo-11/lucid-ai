@@ -65,9 +65,10 @@ export function createIngest(ctx: AppContext) {
   };
 
   // Before anything is stored: the raw copy, the runs made from it, and all that reads them.
-  const store = async (projectId: string, source: string, harness: string | null, payload: unknown) => {
+  // `rawOf` leaves out of the raw copy what is kept elsewhere.
+  const store = async (projectId: string, source: string, harness: string | null, payload: unknown, rawOf = (clean: unknown) => clean) => {
     const clean = stripNul(new Redactor(await redactionPolicy(projectId)).value(payload));
-    const [row] = await ctx.db.insert(rawEvents).values({ projectId, source, harness, payload: clean as object }).returning({ id: rawEvents.id });
+    const [row] = await ctx.db.insert(rawEvents).values({ projectId, source, harness, payload: rawOf(clean) as object }).returning({ id: rawEvents.id });
     return { rawId: row!.id, payload: clean };
   };
 

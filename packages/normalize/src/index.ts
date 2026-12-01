@@ -10,7 +10,7 @@ export { type HermesMessageRow, type HermesSessionRow, normalizeHermesHistory } 
 export { type ProxyExchange, normalizeProxyExchange } from "./proxy/exchange";
 export { type ProxyApi, canonicalRequest, withoutBlobs } from "./proxy/canonical";
 export { assembleStream } from "./proxy/stream";
-export { RunBatchError, normalizeRunBatch } from "./runs/batch";
+export { RunBatchError, normalizeRunBatch, withoutContextTexts } from "./runs/batch";
 export { normalizeOtlpTraces, detectHarness, normalizeId } from "./otlp/traces";
 export { normalizeOtlpLogs } from "./otlp/logs";
 export type { ExportLogsServiceRequest, ExportTraceServiceRequest } from "./otlp/types";

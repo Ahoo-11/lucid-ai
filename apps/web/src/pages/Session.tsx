@@ -119,6 +119,7 @@ function SessionHeader({ data }: { data: SessionView }) {
   const harness = data.session?.harness ?? first?.harness;
   // "<synthetic>" is Claude Code's name for messages no model wrote.
   const models = [...new Set(data.runs.map((run) => run.model).filter((model): model is string => !!model && !model.startsWith("<")))];
+  const frameworks = [...new Set(data.runs.map((run) => run.metadata?.framework).filter((name): name is string => !!name))];
   const branch = data.session?.gitBranch;
   return (
     <div className="space-y-3">
@@ -129,6 +130,11 @@ function SessionHeader({ data }: { data: SessionView }) {
         </h1>
         <div className="mt-1.5 flex flex-wrap gap-x-3 text-sm text-zinc-500 dark:text-zinc-400">
           {harness && <span>{harnessLabel(harness)}</span>}
+          {frameworks.length > 0 && (
+            <span>
+              {frameworks.length > 1 ? "Frameworks" : "Framework"}: <span className="font-medium text-zinc-900 dark:text-zinc-100">{frameworks.join(", ")}</span>
+            </span>
+          )}
           {models.length > 0 && <span>{models.length > 2 ? `${models[0]} and ${models.length - 1} more` : models.join(", ")}</span>}
           <span>{plural(data.runs.length, "request")}</span>
           {first && <span>{dateTime(first.startedAt)}</span>}
@@ -248,7 +254,7 @@ function Workings({
 }
 
 function Answer({ run, harness }: { run: SessionRun; harness: string }) {
-  const who = [harnessLabel(harness), run.model].filter(Boolean).join(" · ");
+  const who = [harnessLabel(harness), run.metadata?.framework, run.model].filter(Boolean).join(" · ");
   return (
     <div className="flex gap-3">
       <span className="mt-0.5 grid size-7 shrink-0 place-items-center rounded-full bg-zinc-900 text-white dark:bg-white dark:text-zinc-900">

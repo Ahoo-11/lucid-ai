@@ -593,6 +593,8 @@ export const benchmarks = pgTable(
     repeats: integer("repeats").notNull(),
     /** No run or judgement starts once this much is spent. */
     budgetUsd: doublePrecision("budget_usd").notNull(),
+    /** Spent on attempts that were tried again or cut short. A trial holds only its latest attempt's cost. */
+    earlierUsd: doublePrecision("earlier_usd").notNull().default(0),
     /** running, done or stopped. */
     status: text("status").notNull().default("running"),
     /** Why it stopped before finishing: "budget", "owner" or what went wrong. */
@@ -630,6 +632,12 @@ export const benchmarkSetups = pgTable(
   },
   (t) => [index("benchmark_setups_agent").on(t.agentId)],
 );
+
+/** Every agent a benchmark has run on. Kept when the benchmark is deleted: its runs stay, and are still not problems. */
+export const benchmarkAgents = pgTable("benchmark_agents", {
+  agentId: text("agent_id").primaryKey(),
+  createdAt: createdAt(),
+});
 
 /** One setup answering one question once. */
 export const benchmarkTrials = pgTable(

@@ -13,7 +13,8 @@
 // resend stay, so a run can be sent piece by piece; a sender that always sends
 // the whole record sets the run's `replaceSteps: true`, and they are removed.
 
-import type { NormalizedBatch, RunUpsert, SessionUpsert, Status, StepAttrs, StepKind, StepUpsert, Usage } from "@lucid/schema";
+import { createHash } from "node:crypto";
+import type { NormalizedBatch, RecordedContext, RunUpsert, SessionUpsert, Status, StepAttrs, StepKind, StepUpsert, Usage } from "@lucid/schema";
 import { firstLine, isRecord, num, str, toDate } from "../util";
 
 /** A payload the sender has to fix; the message says where and what. */
@@ -86,6 +87,70 @@ function metadata(value: unknown, path: string) {
 function flag(value: unknown, path: string) {
   if (value === undefined || value === null) return undefined;
   return typeof value === "boolean" ? value : fail(path, "must be true or false");
+}
+
+/** Parts of a prompt kept per run. An agent with every tool it can have has a few hundred. */
+const MAX_CONTEXT_PARTS = 1000;
+const CONTEXT_KEY = /^context:[0-9a-f]{64}$/;
+const contextKey = (content: string) => `context:${createHash("sha256").update(content).digest("hex")}`;
+
+/**
+ * What a run's model calls read, as the sender measured it. Its texts are kept
+ * once each, under their own key: an agent's instructions repeat on every run.
+ */
+function contextOf(value: unknown, path: string, blobs: Map<string, unknown>) {
+  if (value === undefined || value === null) return undefined;
+  const context = record(value, path);
+  const parts = list(context.parts, `${path}.parts`);
+  if (parts.length > MAX_CONTEXT_PARTS) fail(`${path}.parts`, `holds ${parts.length} parts; send at most ${MAX_CONTEXT_PARTS}`);
+  const kept: RecordedContext = {
+    basis: context.basis === "estimated" ? "estimated" : "reported",
+    calls: list(context.calls, `${path}.calls`).map((raw, index) => {
+      const call = record(raw, `${path}.calls[${index}]`);
+      return {
+        inputTokens: count(call.inputTokens, `${path}.calls[${index}].inputTokens`) ?? 0,
+        cachedInputTokens: count(call.cachedInputTokens, `${path}.calls[${index}].cachedInputTokens`) ?? 0,
+      };
+    }),
+    parts: parts.map((raw, index) => {
+      const at = `${path}.parts[${index}]`;
+      const part = record(raw, at);
+      const words = text(part.text);
+      let ref = typeof part.textRef === "string" && CONTEXT_KEY.test(part.textRef) ? part.textRef : undefined;
+      if (words) {
+        ref = contextKey(words);
+        blobs.set(ref, words);
+      }
+      return definedOnly({
+        category: str(part.category) ?? fail(`${at}.category`, "is required"),
+        label: str(part.label) ?? fail(`${at}.label`, "is required"),
+        tokens: count(part.tokens, `${at}.tokens`) ?? 0,
+        ref,
+        truncated: flag(part.truncated, `${at}.truncated`),
+        note: text(part.note),
+      });
+    }),
+  };
+  const content = JSON.stringify(kept);
+  const key = contextKey(content);
+  blobs.set(key, content);
+  return key;
+}
+
+/** The payload with its context texts replaced by their keys: the texts are kept apart, so the raw copy needn't repeat them. */
+export function withoutContextTexts(payload: unknown): unknown {
+  const body = payload as { runs?: unknown } | null;
+  if (!body || typeof body !== "object" || !Array.isArray(body.runs)) return payload;
+  const slim = (run: unknown) => {
+    const context = (run as { context?: { parts?: unknown } } | null)?.context;
+    if (!context || !Array.isArray(context.parts)) return run;
+    const parts = context.parts.map((part: unknown) => {
+      const { text: words, ...rest } = (part ?? {}) as { text?: unknown };
+      return typeof words === "string" && words ? { ...rest, textRef: contextKey(words) } : part;
+    });
+    return { ...(run as object), context: { ...context, parts } };
+  };
+  return { ...body, runs: body.runs.map(slim) };
 }
 
 function usageOf(value: unknown, path: string): Usage | undefined {
@@ -168,10 +233,12 @@ export function normalizeRunBatch(payload: unknown): NormalizedBatch {
 
   const runs: RunUpsert[] = [];
   const steps: StepUpsert[] = [];
+  const blobs = new Map<string, unknown>();
   rawRuns.forEach((raw, index) => {
     const path = `runs[${index}]`;
     const run = record(raw, path);
     const externalId = id(run.id, `${path}.id`);
+    const contextRef = contextOf(run.context, `${path}.context`, blobs);
     runs.push(
       definedOnly({
         harness: harnessOf(run.harness, `${path}.harness`, defaultHarness),
@@ -186,7 +253,7 @@ export function normalizeRunBatch(payload: unknown): NormalizedBatch {
         endedAt: when(run.endedAt, `${path}.endedAt`),
         model: str(run.model),
         systemPromptHash: str(run.systemPromptHash),
-        metadata: metadata(run.metadata, `${path}.metadata`),
+        metadata: contextRef ? { ...metadata(run.metadata, `${path}.metadata`), contextRef } : metadata(run.metadata, `${path}.metadata`),
         replaceSteps: flag(run.replaceSteps, `${path}.replaceSteps`),
       }),
     );
@@ -200,5 +267,5 @@ export function normalizeRunBatch(payload: unknown): NormalizedBatch {
     if (steps.length > MAX_STEPS) fail("runs", `hold more than ${MAX_STEPS} steps together; send fewer runs per request`);
   });
 
-  return { sessions, runs, steps };
+  return { sessions, runs, steps, ...(blobs.size ? { blobs: [...blobs].map(([key, content]) => ({ key, content })) } : {}) };
 }

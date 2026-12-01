@@ -27,7 +27,7 @@ export type RunListItem = {
   errorCount: number;
   sessionId: string | null;
   sessionTitle: string | null;
-  metadata: { systemTurn?: boolean } | null;
+  metadata: { systemTurn?: boolean; framework?: string } | null;
 };
 
 export type Step = {
@@ -87,6 +87,8 @@ export type SessionListItem = {
   firstRequest: string | null;
   lastRequest: string | null;
   harness: string;
+  /** What the agent runs on (Codex, Claude Code…), when its platform says. */
+  framework: string | null;
   model: string | null;
   gitBranch: string | null;
   startedAt: string | null;
@@ -120,17 +122,22 @@ export type SessionView = {
 /** In prompt order: tool definitions, instructions, earlier conversation, the request, the work on it. */
 export type ContextPartKey = "tools" | "system" | "history" | "request" | "work";
 
+/** `ref`: where its text is kept, to read it. `note`: what is known when the text isn't. */
+export type ContextItem = { label: string; tokens: number; ref?: string; note?: string; truncated?: boolean };
+
 /** What a run's model calls read, by where it came from, fitted to the provider's token counts. */
 export type ContextBreakdown = {
   calls: number;
   uncaptured: number;
   /** Of `calls`, how many were rebuilt from the chat because their messages never came. */
   rebuilt: number;
+  /** The sender measured the prompt itself, part by part, with the texts. */
+  recorded?: boolean;
   measured: boolean;
   total: number;
   newTokens: number;
   wrote: number;
-  parts: { key: ContextPartKey; tokens: number; newTokens: number; items: { label: string; tokens: number }[]; cut: boolean }[];
+  parts: { key: ContextPartKey; tokens: number; newTokens: number; items: ContextItem[]; cut: boolean }[];
   perCall: { stepId: string; tokens: number; cached: number }[];
 };
 
