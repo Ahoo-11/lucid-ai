@@ -26,7 +26,7 @@ async function setup() {
     { id: "s1", projectId, runId: "hello", externalId: "s1", kind: "llm", name: "call", status: "ok", inputTokens: 5000 },
     { id: "s2", projectId, runId: "update the plugin", externalId: "s2", kind: "llm", name: "call", status: "ok", inputTokens: 2000, cacheReadTokens: 70_000 },
   ]);
-  return { get };
+  return { get, run };
 }
 
 describe("sessions", () => {
@@ -36,6 +36,17 @@ describe("sessions", () => {
     expect(sessions.map((row) => row.id)).toEqual(["chat", "run:one-off"]);
     expect(sessions[0]).toMatchObject({ title: "Telegram chat", firstRequest: "hello", lastRequest: "update the plugin", requests: 2, failed: 1, costUsd: 0.02, inputTokens: 200 });
     expect(sessions[1]).toMatchObject({ sessionId: null, title: null, firstRequest: "one-off", requests: 1 });
+  });
+
+  it("names a request by what was asked, not by what the app put before it", async () => {
+    const { get, run } = await setup();
+    const prompt = "You are the council.\nUse your tools.\n\nOwner: list my projects";
+    await run("council", 20, { name: "You are the council.", input: prompt });
+    await run("named", 21, { name: "Nightly report", input: prompt });
+    await run("huge", 22, { name: "You are the council.", input: `You are the council.${"x".repeat(20_000)}\n\nOwner: hi` });
+    const { sessions } = await get<{ sessions: (Row & Record<string, unknown>)[] }>("/api/sessions");
+    expect(sessions.slice(0, 3).map((row) => row.firstRequest)).toEqual(["You are the council.", "Nightly report", "list my projects"]);
+    expect(sessions[0]).not.toHaveProperty("firstRunId");
   });
 
   it("matches a whole session when one request matches, and pages by its latest request", async () => {

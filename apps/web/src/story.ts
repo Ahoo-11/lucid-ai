@@ -2,6 +2,7 @@
 // as branches), "turns" (one model decision plus the actions it triggered),
 // and a one-line story ("Read ×4 → Bash ×2 (1 failed) → Answered").
 
+import { readToolResult } from "@lucid/normalize/readable";
 import type { Status, Step } from "./api";
 import { toolLabel } from "./format";
 
@@ -47,8 +48,11 @@ export function toTurns(nodes: Node[]): Turn[] {
   return turns;
 }
 
+/** A step that failed, or that gave back an error although it was recorded as a success. */
+export const actionFailed = (step: Pick<Step, "status" | "outputPreview">) => step.status === "error" || (!!step.outputPreview && readToolResult(step.outputPreview).failed);
+
 const singleTool = (turn: Turn) =>
-  turn.actions.length === 1 && turn.actions[0]!.step.kind === "tool" && turn.actions[0]!.step.status === "ok" && !hasAnswerText(turn)
+  turn.actions.length === 1 && turn.actions[0]!.step.kind === "tool" && turn.actions[0]!.step.status === "ok" && !actionFailed(turn.actions[0]!.step) && !turn.llm?.attrs?.reasoning && !hasAnswerText(turn)
     ? toolLabel(turn.actions[0]!.step.toolName ?? turn.actions[0]!.step.name)
     : null;
 

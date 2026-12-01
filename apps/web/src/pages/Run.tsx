@@ -7,38 +7,10 @@ import { type ReactNode, useState } from "react";
 import { Link } from "react-router";
 import { type Step, api } from "../api";
 import { cost, dateTime, duration, mcpParts, plural, tokens, toolLabel } from "../format";
-import { type Node, type Row, type Turn, argSummary, contextTokens, toRows, toTurns } from "../story";
+import { AnswerText, Code, Expandable, ResultText } from "../readable";
+import { type Node, type Row, type Turn, actionFailed, argSummary, contextTokens, toRows, toTurns } from "../story";
 import { InOut } from "../tokens";
-import { Card, Chip, KindIcon, LABEL, Prose, Section, StatusDot, cx, kindLabel } from "../ui";
-
-/** `end` sits right after the last line of text, or beside "Show all" while the text is cut. */
-export function Expandable({ text, lines = 6, end }: { text: string; lines?: number; end?: ReactNode }) {
-  const [open, setOpen] = useState(false);
-  const long = text.split("\n").length > lines || text.length > lines * 120;
-  const clipped = long && !open;
-  return (
-    <div>
-      <div
-        className={cx(
-          clipped && "max-h-40 overflow-hidden [mask-image:linear-gradient(to_bottom,black_60%,transparent)]",
-          !!end && !clipped && "[&>.prose-lucid]:inline [&>.prose-lucid>:last-child]:inline",
-        )}
-      >
-        <Prose text={text} />
-        {end && !clipped && <span className="ml-1">{end}</span>}
-      </div>
-      {long && (
-        <div className="mt-1.5 flex items-center gap-2">
-          <button type="button" onClick={() => setOpen(!open)} className="inline-flex items-center gap-1 text-xs font-medium text-zinc-600 hover:text-zinc-900 dark:text-zinc-300 dark:hover:text-white">
-            {open ? <ChevronUp className="size-3.5" /> : <ChevronDown className="size-3.5" />}
-            {open ? "Show less" : "Show all"}
-          </button>
-          {clipped && end}
-        </div>
-      )}
-    </div>
-  );
-}
+import { Card, Chip, KindIcon, LABEL, Section, StatusDot, cx, kindLabel } from "../ui";
 
 export function Timeline({ nodes, selected, onSelect, depth = 0 }: { nodes: Node[]; selected: string | null; onSelect: (id: string) => void; depth?: number }) {
   const rows = toRows(toTurns(nodes));
@@ -49,48 +21,68 @@ export function Timeline({ nodes, selected, onSelect, depth = 0 }: { nodes: Node
         row.type === "repeat" ? (
           <RepeatRow key={i} row={row} selected={selected} onSelect={onSelect} depth={depth} />
         ) : (
-          <TurnRows key={i} turn={row.turn} selected={selected} onSelect={onSelect} depth={depth} />
+          <TurnRows key={i} turn={row.turn} last={i === rows.length - 1} selected={selected} onSelect={onSelect} depth={depth} />
         ),
       )}
     </ol>
   );
 }
 
-function chosenLabel(turn: Turn) {
-  const tools = [...new Set(turn.actions.filter((a) => a.step.kind === "tool" || a.step.kind === "agent").map((a) => (a.step.kind === "agent" ? "a sub-agent" : toolLabel(a.step.toolName ?? a.step.name))))];
-  if (tools.length) return `Decided to use ${tools.join(", ")}`;
+/** What happened on a model call: whether it thought first, and what it did next. */
+function chosenLabel(turn: Turn, last: boolean) {
   if (turn.llm?.status === "error") return "Model call failed";
-  if (turn.llm?.outputPreview) return "Wrote the answer";
-  return "Thought";
+  const tools = [...new Set(turn.actions.filter((a) => a.step.kind === "tool" || a.step.kind === "agent").map((a) => (a.step.kind === "agent" ? "a sub-agent" : toolLabel(a.step.toolName ?? a.step.name))))];
+  const failed = turn.actions.some((a) => a.step.kind === "error");
+  const next = tools.length ? `used ${tools.join(", ")}` : turn.llm?.outputPreview || (last && !failed && turn.llm?.status === "ok") ? "answered" : null;
+  const thought = !!turn.llm?.attrs?.reasoning || !!turn.llm?.reasoningTokens;
+  if (thought) return next ? `Thought, then ${next}` : "Thought";
+  return next ? next.charAt(0).toUpperCase() + next.slice(1) : "Thought";
+}
+
+/** What the model thought on a call, or that it did and its provider kept the words. */
+function Thinking({ step }: { step: Step }) {
+  const reasoning = step.attrs?.reasoning;
+  if (!reasoning) {
+    if (!step.reasoningTokens) return null;
+    return <p className="mb-1 ml-9 text-xs text-zinc-400">It thought for {tokens(step.reasoningTokens)} tokens, but the words weren't sent.</p>;
+  }
+  return (
+    <div className="mb-2 ml-9 border-l-2 border-brand-300 pl-3 text-zinc-600 dark:text-zinc-300 [&_.prose-lucid]:text-[13px] [&_.prose-lucid>:first-child]:mt-0">
+      <Expandable text={reasoning} lines={5} />
+    </div>
+  );
 }
 
 /** What the model said on a call, when it said more than which tools it called. */
 const saidOn = (step: Step) => (step.outputPreview && !step.outputPreview.startsWith("Calls ") ? step.outputPreview : null);
 
-function StepButton({ step, selected, onSelect, children, meta }: { step: Step; selected: boolean; onSelect: (id: string) => void; children: ReactNode; meta?: ReactNode }) {
+/** `open` is set for a row that unfolds in place instead of opening the side panel. */
+function StepButton({ step, selected, onSelect, children, meta, failed = step.status === "error", open }: { step: Step; selected: boolean; onSelect: (id: string) => void; children: ReactNode; meta?: ReactNode; failed?: boolean; open?: boolean }) {
   return (
     <button
       type="button"
       onClick={() => onSelect(step.externalId)}
+      aria-expanded={open}
       className={cx(
         "flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-left text-sm transition-colors",
         selected ? "bg-zinc-100 ring-1 ring-zinc-900/70 dark:bg-white/[0.07] dark:ring-white/40" : "hover:bg-zinc-50 dark:hover:bg-white/[0.04]",
       )}
     >
-      <KindIcon kind={step.kind} failed={step.status === "error"} size="sm" />
+      <KindIcon kind={step.kind} failed={failed} size="sm" />
       <span className="min-w-0 flex-1 truncate">{children}</span>
       <span className="shrink-0 text-xs tabular-nums text-zinc-400">{meta}</span>
+      {open !== undefined && (open ? <ChevronDown className="size-3.5 shrink-0 text-zinc-400" /> : <ChevronRight className="size-3.5 shrink-0 text-zinc-400" />)}
     </button>
   );
 }
 
 /**
- * One model call, what it said, then the actions it took: the agent's words
+ * One model call, what it thought and said, then the actions it took: the agent's words
  * and steps in the order they happened. The last call's words are the answer,
  * shown under the workings, so they aren't repeated here (except in a
  * sub-agent, whose answer goes to its parent).
  */
-function TurnRows({ turn, selected, onSelect, depth }: { turn: Turn; selected: string | null; onSelect: (id: string) => void; depth: number }) {
+function TurnRows({ turn, last = false, selected, onSelect, depth }: { turn: Turn; last?: boolean; selected: string | null; onSelect: (id: string) => void; depth: number }) {
   const said = turn.llm ? saidOn(turn.llm) : null;
   return (
     <li>
@@ -107,10 +99,11 @@ function TurnRows({ turn, selected, onSelect, depth }: { turn: Turn; selected: s
             </>
           }
         >
-          <span className="font-medium">{chosenLabel(turn)}</span>
+          <span className="font-medium">{chosenLabel(turn, last)}</span>
         </StepButton>
       )}
-      {said && (turn.actions.length > 0 || depth > 0) && (
+      {turn.llm && <Thinking step={turn.llm} />}
+      {said && said !== turn.llm?.attrs?.reasoning && (turn.actions.length > 0 || depth > 0) && (
         <p className="mb-1 ml-9 line-clamp-3 text-[13px] leading-relaxed text-zinc-600 dark:text-zinc-300" title={said}>
           {said}
         </p>
@@ -129,6 +122,10 @@ function TurnRows({ turn, selected, onSelect, depth }: { turn: Turn; selected: s
 function ActionRow({ node, selected, onSelect, depth }: { node: Node; selected: string | null; onSelect: (id: string) => void; depth: number }) {
   const { step } = node;
   const [open, setOpen] = useState(depth === 0);
+  const failed = actionFailed(step);
+  // Sub-agents open to their steps, failures to what went wrong; the rest is one click away.
+  const [shown, setShown] = useState(failed && depth === 0);
+  const expandable = step.kind !== "agent" && (!!step.inputHash || !!step.outputHash || !!step.error);
   const arg = argSummary(step);
   const mcp = step.toolName ? mcpParts(step.toolName) : null;
   const label = step.kind === "agent" ? `Sub-agent: ${step.name}` : toolLabel(step.toolName ?? step.name);
@@ -143,8 +140,10 @@ function ActionRow({ node, selected, onSelect, depth }: { node: Node; selected: 
         <div className="min-w-0 flex-1">
           <StepButton
             step={step}
+            failed={failed}
+            open={expandable ? shown : undefined}
             selected={selected === step.externalId}
-            onSelect={onSelect}
+            onSelect={expandable ? () => setShown(!shown) : onSelect}
             meta={
               <>
                 {step.status === "running" ? "running" : duration(step.durationMs)}
@@ -152,19 +151,49 @@ function ActionRow({ node, selected, onSelect, depth }: { node: Node; selected: 
               </>
             }
           >
-            <span className={cx("font-medium", step.status === "error" && "text-rose-600 dark:text-rose-400")}>{label}</span>
+            <span className={cx("font-medium", failed && "text-rose-600 dark:text-rose-400")}>{label}</span>
             {mcp && <span className="ml-1.5 text-xs text-zinc-400">{mcp.server}</span>}
             {arg && <span className="ml-2 font-mono text-xs text-zinc-500 dark:text-zinc-400">{arg}</span>}
-            {step.status === "error" && step.error && <span className="ml-2 text-xs text-rose-600/80 dark:text-rose-400/80">{step.error.split("\n")[0]}</span>}
+            {failed && !shown && <span className="ml-2 text-xs text-rose-600/80 dark:text-rose-400/80">{step.error?.split("\n")[0] ?? "returned an error"}</span>}
           </StepButton>
         </div>
       </div>
+      {expandable && shown && <ActionInline step={step} failed={failed} onDetails={() => onSelect(step.externalId)} />}
       {open && node.children.length > 0 && (
         <div className="mt-1 mb-2 ml-5 rounded-xl border border-teal-200/80 bg-teal-50/40 p-2 dark:border-teal-500/20 dark:bg-teal-500/5">
           <Timeline nodes={node.children} selected={selected} onSelect={onSelect} depth={depth + 1} />
         </div>
       )}
     </li>
+  );
+}
+
+/** What a tool was given and what it gave back, under its row. */
+function ActionInline({ step, failed, onDetails }: { step: Step; failed: boolean; onDetails: () => void }) {
+  const input = useBlob(step.inputHash);
+  const output = useBlob(step.outputHash);
+  const args = parse(input.data);
+  const command = commandOf(args);
+  return (
+    <div className={cx("mt-1 mb-2 ml-7 space-y-2 rounded-xl border p-3", failed ? "border-rose-200 bg-rose-50/50 dark:border-rose-500/25 dark:bg-rose-500/[0.06]" : "border-zinc-200/80 dark:border-white/[0.08]")}>
+      {step.error && <pre className="font-mono text-xs whitespace-pre-wrap break-words text-rose-800 dark:text-rose-300">{step.error}</pre>}
+      {failed && step.status !== "error" && <p className="text-xs text-rose-700 dark:text-rose-400">This came back as an error, but was recorded as a success.</p>}
+      {step.inputHash && (
+        <div>
+          <div className={cx(LABEL, "mb-1")}>Gave it</div>
+          {input.isPending ? <p className="text-xs text-zinc-500">Loading…</p> : <Code text={command !== null ? `$ ${command}` : args === undefined ? "Nothing" : pretty(args)} className="max-h-40" />}
+        </div>
+      )}
+      {step.outputHash && step.error !== output.data && (
+        <div>
+          <div className={cx(LABEL, "mb-1")}>Got back</div>
+          {output.isPending ? <p className="text-xs text-zinc-500">Loading…</p> : <ResultText text={asText(output.data)} />}
+        </div>
+      )}
+      <button type="button" onClick={onDetails} className="text-xs font-medium text-zinc-500 hover:text-zinc-900 dark:hover:text-white">
+        Open in the side panel
+      </button>
+    </div>
   );
 }
 
@@ -219,6 +248,15 @@ const parse = (text: string | undefined) => {
     return text;
   }
 };
+
+/** A stored payload as text: a string is stored as JSON or as it is. */
+const asText = (data: string | undefined) => {
+  const value = parse(data);
+  return typeof value === "string" ? value : (data ?? "");
+};
+
+const commandOf = (args: unknown) =>
+  args && typeof args === "object" && typeof (args as { command?: unknown }).command === "string" ? (args as { command: string }).command : null;
 
 const pretty = (value: unknown) => (typeof value === "string" ? value : JSON.stringify(value, null, 2));
 
@@ -325,7 +363,7 @@ function DecisionDetail({ step, steps }: { step: Step; steps: Step[] }) {
       {answer && (
         <div className="p-5">
           <Section title={calls.length ? "Said" : "Answer"}>
-            <Expandable text={answer} lines={8} />
+            <AnswerText text={answer} lines={8} />
           </Section>
         </div>
       )}
@@ -442,7 +480,7 @@ function ActionDetail({ step }: { step: Step }) {
   const input = useBlob(step.inputHash);
   const output = useBlob(step.outputHash);
   const args = parse(input.data);
-  const command = args && typeof args === "object" && typeof (args as { command?: unknown }).command === "string" ? (args as { command: string }).command : null;
+  const command = commandOf(args);
   const decision = step.attrs?.permissionDecision;
   return (
     <>
@@ -467,7 +505,7 @@ function ActionDetail({ step }: { step: Step }) {
             step.kind === "agent" ? (
               <Expandable text={String(parse(output.data))} lines={10} />
             ) : (
-              <pre className="max-h-96 overflow-auto rounded-xl bg-zinc-50 p-3 font-mono text-[11px] whitespace-pre-wrap ring-1 ring-zinc-200/70 ring-inset dark:bg-zinc-950 dark:ring-white/10">{pretty(parse(output.data))}</pre>
+              <ResultText text={asText(output.data)} className="max-h-96" />
             )
           ) : (
             <p className="text-sm text-zinc-500">{step.status === "running" ? "Still running…" : "No output captured."}</p>

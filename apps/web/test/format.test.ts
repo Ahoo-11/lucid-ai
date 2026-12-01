@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { cost } from "../src/format";
-import { argSummary } from "../src/story";
+import type { Step } from "../src/api";
+import { actionFailed, argSummary, buildTree, toRows, toTurns } from "../src/story";
 
 describe("cost", () => {
   it("shows sub-cent costs instead of hiding them", () => {
@@ -25,5 +26,24 @@ describe("argSummary", () => {
 
   it("shortens long paths to their last two parts", () => {
     expect(argSummary({ inputPreview: '{"file_path":"D:\\\\repo\\\\src\\\\pages\\\\Run.tsx"}' })).toBe("…/pages/Run.tsx");
+  });
+});
+
+describe("a run's steps", () => {
+  const step = (id: string, kind: string, fields: object = {}) => ({ externalId: id, kind, name: id, status: "ok", outputPreview: null, attrs: null, ...fields }) as unknown as Step;
+  const rows = (reasoning?: string) =>
+    toRows(toTurns(buildTree([1, 2, 3].flatMap((n) => [step(`c${n}`, "llm", reasoning ? { attrs: { reasoning } } : {}), step(`t${n}`, "tool", { toolName: "read" })])))).map((row) => row.type);
+
+  it("are folded when the same tool repeats, but never when the model thought in between", () => {
+    expect(rows()).toEqual(["repeat"]);
+    expect(rows("Why read again?")).toEqual(["turn", "turn", "turn"]);
+  });
+
+  it("show as failed when a success carries an error back", () => {
+    expect(actionFailed({ status: "error", outputPreview: null })).toBe(true);
+    expect(actionFailed({ status: "ok", outputPreview: "Wall time: 0.1 seconds Process exited with code 2 Output: no such file" })).toBe(true);
+    expect(actionFailed({ status: "ok", outputPreview: '[{"type":"input_text","text":"Wall time: 0.2 seconds\\nOutput:"},{"type":"input_text","text":"MCP error -32602: Input valid…' })).toBe(true);
+    expect(actionFailed({ status: "ok", outputPreview: "Wall time: 0.1 seconds Output: 42" })).toBe(false);
+    expect(actionFailed({ status: "ok", outputPreview: null })).toBe(false);
   });
 });

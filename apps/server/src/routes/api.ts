@@ -5,6 +5,7 @@ import { modelContextWindow } from "@lucid/pricing";
 import { and, asc, count, desc, eq, gte, ilike, inArray, isNotNull, isNull, lt, max, or, sql, sum } from "drizzle-orm";
 import { Hono, type MiddlewareHandler } from "hono";
 import { streamSSE } from "hono/streaming";
+import { runTitle } from "@lucid/normalize/readable";
 import { notLucidsOwnRun } from "../agenthub";
 import type { AppContext, AppEnv } from "../context";
 import { type CallInput, contextBreakdown, rebuildMessages } from "../contextBreakdown";
@@ -35,6 +36,8 @@ const STATUSES = new Set(["ok", "error", "running"]);
 const USAGE_DAYS = new Set([1, 7, 30]);
 /** A run's context breakdown reads every call's messages; past this many calls the rest go unsplit. */
 const CONTEXT_MAX_CALLS = 500;
+/** Prompts longer than this are not read for a title in the session list. */
+const TITLE_INPUT_MAX = 20_000;
 
 const tokensIn = (step: { inputTokens: number | null; cacheReadTokens: number | null; cacheWriteTokens: number | null }) =>
   (step.inputTokens ?? 0) + (step.cacheReadTokens ?? 0) + (step.cacheWriteTokens ?? 0);
@@ -754,6 +757,8 @@ export function apiRoutes(ctx: AppContext) {
         model: sql<string | null>`(array_agg(${runs.model} order by ${runs.startedAt} desc nulls last))[1]`,
         firstRequest: sql<string | null>`(array_agg(${runs.name} order by ${runs.startedAt} asc nulls last))[1]`,
         lastRequest: sql<string | null>`(array_agg(${runs.name} order by ${runs.startedAt} desc nulls last))[1]`,
+        firstRunId: sql<string>`(array_agg(${runs.id} order by ${runs.startedAt} asc nulls last))[1]`,
+        lastRunId: sql<string>`(array_agg(${runs.id} order by ${runs.startedAt} desc nulls last))[1]`,
         startedAt: sql<Date | null>`min(${runs.startedAt})`.mapWith(runs.startedAt),
         lastStartedAt: lastStarted,
         endedAt: sql<Date | null>`max(coalesce(${runs.endedAt}, ${runs.startedAt}))`.mapWith(runs.startedAt),
@@ -782,9 +787,21 @@ export function apiRoutes(ctx: AppContext) {
       ? await db.select({ id: sessions.id, title: sessions.title, gitBranch: sessions.gitBranch }).from(sessions).where(inArray(sessions.id, ids))
       : [];
     const byId = new Map(details.map((row) => [row.id, row]));
+    // What was asked is often the last line of a long prompt the app built, so it is read from the prompt itself.
+    const named = [...new Set(page.flatMap((row) => [row.firstRunId, row.lastRunId]))];
+    const inputs = named.length
+      ? await db.select({ id: runs.id, input: runs.input }).from(runs).where(and(inArray(runs.id, named), sql`length(${runs.input}) <= ${TITLE_INPUT_MAX}`))
+      : [];
+    const inputOf = new Map(inputs.map((row) => [row.id, row.input]));
     const last = page[page.length - 1]?.lastStartedAt;
     return c.json({
-      sessions: page.map((row) => ({ ...row, title: (row.sessionId && byId.get(row.sessionId)?.title) || null, gitBranch: (row.sessionId && byId.get(row.sessionId)?.gitBranch) || null })),
+      sessions: page.map(({ firstRunId, lastRunId, ...row }) => ({
+        ...row,
+        firstRequest: runTitle(row.firstRequest, inputOf.get(firstRunId)),
+        lastRequest: runTitle(row.lastRequest, inputOf.get(lastRunId)),
+        title: (row.sessionId && byId.get(row.sessionId)?.title) || null,
+        gitBranch: (row.sessionId && byId.get(row.sessionId)?.gitBranch) || null,
+      })),
       nextBefore: rows.length > limit && last ? last.toISOString() : null,
     });
   });

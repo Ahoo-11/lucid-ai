@@ -3,6 +3,7 @@
 // until a request or a step is picked. Seeing the whole chat explains later
 // costs: an agent sends everything said so far with every model call.
 
+import { runTitle } from "@lucid/normalize/readable";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { Bot, ChevronDown, ChevronRight, LoaderCircle } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -10,10 +11,11 @@ import { useParams } from "react-router";
 import { type RunDetail, type SessionRun, type SessionView, api } from "../api";
 import { ContextDetails, ContextRing, Ring } from "../context";
 import { cost, dateTime, duration, harnessLabel, plural, tokens } from "../format";
+import { AnswerText, RequestText } from "../readable";
 import { buildTree } from "../story";
 import { InOut, TokenBreakdown, percent } from "../tokens";
 import { BackLink, Card, LABEL, Stat, cx } from "../ui";
-import { Expandable, StepDetail, Timeline } from "./Run";
+import { StepDetail, Timeline } from "./Run";
 
 /** What the side panel shows: a request's numbers, or one of its steps. */
 type Picked = { runId: string; stepId?: string } | null;
@@ -35,6 +37,12 @@ function SessionPage({ sessionKey, focus }: { sessionKey: string; focus: string 
   const openIds = data?.runs.filter((run) => open.has(run.id)).map((run) => run.id) ?? [];
   const details = useQueries({ queries: openIds.map((runId) => ({ queryKey: ["run", runId], queryFn: () => api.run(runId) })) });
   const detailOf = new Map(openIds.map((runId, i) => [runId, details[i]?.data]));
+
+  // A session of one request has nothing to skim past: show how it was answered.
+  const only = data?.runs.length === 1 ? data.runs[0]!.id : null;
+  useEffect(() => {
+    if (only) setOpen((current) => (current.size ? current : new Set([only])));
+  }, [only]);
 
   const scrolled = useRef(false);
   useEffect(() => {
@@ -107,7 +115,7 @@ function SessionPage({ sessionKey, focus }: { sessionKey: string; focus: string 
 
 function SessionHeader({ data }: { data: SessionView }) {
   const first = data.runs[0];
-  const title = data.session?.title ?? first?.name ?? "Untitled session";
+  const title = data.session?.title ?? (first && runTitle(first.name, first.input)) ?? "Untitled session";
   const harness = data.session?.harness ?? first?.harness;
   // "<synthetic>" is Claude Code's name for messages no model wrote.
   const models = [...new Set(data.runs.map((run) => run.model).filter((model): model is string => !!model && !model.startsWith("<")))];
@@ -163,7 +171,7 @@ function Exchange({
             isPicked && "ring-1 ring-zinc-900/70 dark:ring-white/40",
           )}
         >
-          {run.input ? <Expandable text={run.input} end={ring} /> : <p className="text-sm text-zinc-500">The request wasn't captured. {ring}</p>}
+          {run.input ? <RequestText text={run.input} end={ring} /> : <p className="text-sm text-zinc-500">The request wasn't captured. {ring}</p>}
         </div>
         <button
           type="button"
@@ -249,7 +257,7 @@ function Answer({ run, harness }: { run: SessionRun; harness: string }) {
       <div className="min-w-0 flex-1">
         <div className="text-xs text-zinc-500 dark:text-zinc-400">{who}</div>
         {run.output ? (
-          <Expandable text={run.output} lines={10} />
+          <AnswerText text={run.output} lines={10} />
         ) : (
           <p className={cx("mt-1.5 text-sm", run.status === "error" ? "text-rose-600 dark:text-rose-400" : "text-zinc-500 dark:text-zinc-400")}>
             {run.status === "running" ? "Still working…" : run.status === "error" ? "This request failed before the agent answered." : "No answer was captured."}
@@ -393,8 +401,8 @@ function RequestNumbers({ run, index, data, split, onClose }: { run: SessionRun;
           <div className={LABEL}>
             Request {index + 1} of {data.runs.length}
           </div>
-          <div className="mt-0.5 line-clamp-2 font-semibold" title={run.name ?? undefined}>
-            {run.name ?? "Untitled request"}
+          <div className="mt-0.5 line-clamp-2 font-semibold" title={runTitle(run.name, run.input) ?? undefined}>
+            {runTitle(run.name, run.input) ?? "Untitled request"}
           </div>
           <div className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">{dateTime(run.startedAt)}</div>
         </div>
