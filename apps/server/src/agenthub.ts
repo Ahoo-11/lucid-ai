@@ -12,13 +12,20 @@ import { schema } from "./db";
 /** "Lucid Failure Analyst" in the Lucid project: writes Inbox diagnoses. */
 export const DIAGNOSIS_AGENT_ID = "j578ha427vy3ga65w8mfhsmx2d8k42x6";
 
+/** "Lucid Benchmark Judge" in the Lucid project: says which checks a benchmark answer meets. */
+export const BENCHMARK_JUDGE_AGENT_ID = "j574hpha23hjt25ccgz4svayn98k8ssr";
+
 /**
- * Leaves out the analyst's own runs, which AgentHub sends here like any other
+ * Leaves out benchmark runs, which are Lucid's own work and not problems of the
+ * agents it watches, and the judge's. Also leaves out the analyst's own runs, which AgentHub sends here like any other
  * agent's. They stay in Runs and Usage, but are never made into problems: a
  * diagnosis that failed would become one, and diagnosing that could fail too.
  * AgentHub sets the agent's id itself, so an agent's name can't hide its runs.
  */
-export const notLucidsOwnRun = sql`coalesce(${schema.runs.metadata}->>'agentId', '') <> ${DIAGNOSIS_AGENT_ID}`;
+export const notLucidsOwnRun = sql`(
+  coalesce(${schema.runs.metadata}->>'agentId', '') not in (${DIAGNOSIS_AGENT_ID}, ${BENCHMARK_JUDGE_AGENT_ID})
+  and not exists (select 1 from ${schema.benchmarkSetups} where ${schema.benchmarkSetups.agentId} = ${schema.runs.metadata}->>'agentId')
+)`;
 
 export const AGENTHUB_BASE_URL = "https://agenthub.ahusam.com";
 

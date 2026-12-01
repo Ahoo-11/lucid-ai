@@ -10,6 +10,7 @@ import { forgetCache, useAccountCache } from "./cache";
 import { Landing } from "./landing/Landing";
 import { PasswordSignIn, Splash, Unreachable } from "./pages/SignIn";
 import { Arena, ExperimentPage, NewExperiment } from "./pages/Arena";
+import { BenchmarkPage, Benchmarks, NewBenchmark } from "./pages/Benchmarks";
 import { Connect } from "./pages/Connect";
 import { Inbox, needsFix } from "./pages/Inbox";
 import { LinkPage } from "./pages/Link";
@@ -150,6 +151,7 @@ function Shell({ account }: { account: ReactNode }) {
             <Tab to="/runs" also="/sessions" busy={syncing ? "Bringing in past runs" : undefined}>
               Sessions
             </Tab>
+            <Tab to="/benchmarks">Benchmarks</Tab>
             <Tab to="/usage">Usage</Tab>
             <Tab to="/connect">Connect</Tab>
           </nav>
@@ -179,6 +181,9 @@ function Shell({ account }: { account: ReactNode }) {
           <Route path="/arena" element={<Arena />} />
           <Route path="/arena/new" element={<NewExperiment />} />
           <Route path="/arena/:id" element={<ExperimentPage />} />
+          <Route path="/benchmarks" element={<Benchmarks />} />
+          <Route path="/benchmarks/new" element={<NewBenchmark />} />
+          <Route path="/benchmarks/:id" element={<BenchmarkPage />} />
           <Route path="/connect" element={<Connect />} />
           <Route path="/link" element={<LinkPage />} />
           <Route path="*" element={<Navigate to="/" replace />} />

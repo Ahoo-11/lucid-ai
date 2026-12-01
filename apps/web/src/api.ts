@@ -417,6 +417,77 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return response.json() as Promise<T>;
 }
 
+// ── Benchmarks ────────────────────────────────────────────────────────────
+
+export type BenchmarkQuestion = { id: string; title: string; prompt: string; criteria: string[]; custom: boolean };
+
+export type BenchmarkOptions = {
+  architectures: { framework: string; label: string; providers: string[]; changes: string[]; unsandboxed: boolean }[];
+  instructions: string;
+  providerKeys: { id: string; name: string; provider: string }[];
+  limits: { setups: number; questions: number; repeats: number; budgetUsd: number };
+};
+
+export type BenchmarkSetupInput = { framework: string; providerKeyId: string; model: string; instructions?: string; web?: boolean; reasoningEffort?: string; thinking?: boolean };
+
+export type BenchmarkSummary = {
+  id: string;
+  name: string;
+  status: string;
+  stopReason: string | null;
+  createdAt: string;
+  questions: number;
+  setups: number;
+  trials: number;
+  finished: number;
+  spentUsd: number;
+  budgetUsd: number;
+};
+
+export type Benchmark = {
+  benchmark: { id: string; name: string; repeats: number; budgetUsd: number; spentUsd: number; status: string; stopReason: string | null; createdAt: string; finishedAt: string | null };
+  items: { id: string; title: string; prompt: string; criteria: string[] }[];
+  setups: {
+    id: string;
+    label: string;
+    setup: { architecture: string; provider: string; model: string; web: boolean; reasoningEffort?: string; thinking?: boolean };
+    instructions: string | null;
+    agentId: string;
+    revision: number | null;
+    changes: string[];
+  }[];
+  ranking: {
+    setupId: string;
+    score: number | null;
+    scored: number;
+    failed: number;
+    avgCostUsd: number | null;
+    avgLatencyMs: number | null;
+    avgModelCalls: number | null;
+    avgToolCalls: number | null;
+    avgReasoningTokens: number | null;
+    byItem: Record<string, number | null>;
+    versusBest: { difference: number; margin: number | null; pairs: number; clear: boolean } | null;
+    tiedWithBest: boolean;
+  }[];
+  trials: {
+    id: string;
+    itemId: string;
+    setupId: string;
+    repeat: number;
+    attempt: number;
+    status: string;
+    score: number | null;
+    error: string | null;
+    judgeError: string | null;
+    costUsd: number | null;
+    latencyMs: number | null;
+    modelCalls: number | null;
+    toolCalls: number | null;
+  }[];
+  progress: { total: number; finished: number; running: number; failed: number; unscored: number; judgeFailed: number };
+};
+
 export type AuthConfig = { mode: "local" | "hosted"; provider: "none" | "clerk" | "password"; publishableKey: string | null; signups: boolean };
 
 export type Me =
@@ -498,6 +569,23 @@ export const api = {
     judge: (id: string, model?: string) => request<{ started: boolean; pairs?: number }>(`/arena/experiments/${id}/judge`, { method: "POST", body: JSON.stringify({ model }) }),
     reveal: (id: string) => request<Experiment>(`/arena/experiments/${id}/reveal`, { method: "POST" }),
     retry: (id: string) => request<{ ok: true }>(`/arena/experiments/${id}/retry`, { method: "POST" }),
+  },
+  benchmarks: {
+    access: () => request<{ enabled: true } | { enabled: false; reason: string; projectId?: string }>("/benchmarks/access"),
+    options: () => request<BenchmarkOptions>("/benchmarks/options"),
+    questions: () => request<{ questions: BenchmarkQuestion[] }>("/benchmarks/questions"),
+    addQuestion: (body: { prompt: string; criteria: string[] }) => request<{ question: BenchmarkQuestion }>("/benchmarks/questions", { method: "POST", body: JSON.stringify(body) }),
+    removeQuestion: (id: string) => request<{ ok: true }>(`/benchmarks/questions/${encodeURIComponent(id)}`, { method: "DELETE" }),
+    list: () => request<{ benchmarks: BenchmarkSummary[] }>("/benchmarks"),
+    create: (body: { questionIds: string[]; setups: BenchmarkSetupInput[]; repeats: number; budgetUsd: number; acceptUnsandboxed: boolean }) =>
+      request<{ id: string; trials: number }>("/benchmarks", { method: "POST", body: JSON.stringify(body) }),
+    get: (id: string) => request<Benchmark>(`/benchmarks/${id}`),
+    trial: (id: string, trial: string) =>
+      request<{ trial: { output: string | null; checks: { met: boolean; reason: string }[] | null; lucidRunId: string | null } }>(`/benchmarks/${id}/trials/${trial}`),
+    stop: (id: string) => request<{ ok: true }>(`/benchmarks/${id}/stop`, { method: "POST", body: "{}" }),
+    continue: (id: string, budgetUsd?: number) => request<{ ok: true }>(`/benchmarks/${id}/continue`, { method: "POST", body: JSON.stringify({ budgetUsd }) }),
+    retry: (id: string) => request<{ ok: true }>(`/benchmarks/${id}/retry`, { method: "POST", body: "{}" }),
+    remove: (id: string) => request<{ ok: true }>(`/benchmarks/${id}`, { method: "DELETE" }),
   },
   blob: async (hash: string) => {
     const response = await fetch(`/api/blobs/${hash}`);

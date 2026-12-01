@@ -567,3 +567,102 @@ export const transcriptCursors = pgTable(
   },
   (t) => [primaryKey({ columns: [t.projectId, t.harness, t.fileKey] })],
 );
+
+// ── Benchmarks: the same questions given to several agent setups ────────────
+
+/** A question someone wrote for their benchmarks. The ones every account starts with are in code. */
+export const benchmarkQuestions = pgTable(
+  "benchmark_questions",
+  {
+    id: text("id").primaryKey(),
+    projectId: text("project_id").notNull().references(() => projects.id, { onDelete: "cascade" }),
+    title: text("title").notNull(),
+    prompt: text("prompt").notNull(),
+    criteria: jsonb("criteria").$type<string[]>().notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [index("benchmark_questions_project").on(t.projectId, t.createdAt)],
+);
+
+export const benchmarks = pgTable(
+  "benchmarks",
+  {
+    id: text("id").primaryKey(),
+    projectId: text("project_id").notNull().references(() => projects.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    repeats: integer("repeats").notNull(),
+    /** No run or judgement starts once this much is spent. */
+    budgetUsd: doublePrecision("budget_usd").notNull(),
+    /** running, done or stopped. */
+    status: text("status").notNull().default("running"),
+    /** Why it stopped before finishing: "budget", "owner" or what went wrong. */
+    stopReason: text("stop_reason"),
+    createdAt: createdAt(),
+    finishedAt: ts("finished_at"),
+  },
+  (t) => [index("benchmarks_project").on(t.projectId, t.createdAt)],
+);
+
+/** A question as it was when the benchmark started. */
+export const benchmarkItems = pgTable("benchmark_items", {
+  id: text("id").primaryKey(),
+  benchmarkId: text("benchmark_id").notNull().references(() => benchmarks.id, { onDelete: "cascade" }),
+  seq: integer("seq").notNull(),
+  title: text("title").notNull(),
+  prompt: text("prompt").notNull(),
+  criteria: jsonb("criteria").$type<string[]>().notNull(),
+});
+
+/** One agent under test. The first is the one the others are compared with. */
+export const benchmarkSetups = pgTable(
+  "benchmark_setups",
+  {
+    id: text("id").primaryKey(),
+    benchmarkId: text("benchmark_id").notNull().references(() => benchmarks.id, { onDelete: "cascade" }),
+    seq: integer("seq").notNull(),
+    label: text("label").notNull(),
+    /** What was asked for, and what AgentHub says it made of it. */
+    input: jsonb("input").$type<Record<string, unknown>>().notNull(),
+    setup: jsonb("setup").$type<Record<string, unknown>>().notNull(),
+    agentId: text("agent_id").notNull(),
+    revision: integer("revision"),
+    fingerprint: text("fingerprint").notNull(),
+  },
+  (t) => [index("benchmark_setups_agent").on(t.agentId)],
+);
+
+/** One setup answering one question once. */
+export const benchmarkTrials = pgTable(
+  "benchmark_trials",
+  {
+    id: text("id").primaryKey(),
+    benchmarkId: text("benchmark_id").notNull().references(() => benchmarks.id, { onDelete: "cascade" }),
+    itemId: text("item_id").notNull().references(() => benchmarkItems.id, { onDelete: "cascade" }),
+    setupId: text("setup_id").notNull().references(() => benchmarkSetups.id, { onDelete: "cascade" }),
+    repeat: integer("repeat").notNull(),
+    /** pending, running, done or error. */
+    status: text("status").notNull().default("pending"),
+    /** Goes up when a failed trial is tried again, so AgentHub starts a new run. */
+    attempt: integer("attempt").notNull().default(1),
+    runId: text("run_id"),
+    output: text("output"),
+    error: text("error"),
+    model: text("model"),
+    inputTokens: integer("input_tokens"),
+    outputTokens: integer("output_tokens"),
+    reasoningTokens: integer("reasoning_tokens"),
+    modelCalls: integer("model_calls"),
+    toolCalls: integer("tool_calls"),
+    costUsd: doublePrecision("cost_usd"),
+    latencyMs: integer("latency_ms"),
+    /** Share of the checks met, 0 to 1, and what the judge said about each. */
+    score: doublePrecision("score"),
+    checks: jsonb("checks").$type<{ met: boolean; reason: string }[]>(),
+    judgeRunId: text("judge_run_id"),
+    judgeError: text("judge_error"),
+    judgeCostUsd: doublePrecision("judge_cost_usd"),
+    startedAt: ts("started_at"),
+    finishedAt: ts("finished_at"),
+  },
+  (t) => [uniqueIndex("benchmark_trials_once").on(t.itemId, t.setupId, t.repeat), index("benchmark_trials_benchmark").on(t.benchmarkId, t.status)],
+);

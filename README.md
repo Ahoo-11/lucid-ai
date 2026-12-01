@@ -90,6 +90,8 @@ Lucid needs a model for its own work: explaining problems, grouping them, rating
 
 Without a key, Lucid still captures and shows every run, but the Inbox can't explain or fix anything.
 
+**Benchmarks.** With `AGENTHUB_API_KEY` set, the Benchmarks page gives the same questions to several agent setups on AgentHub, has a judge agent check every answer on the same points, and compares them. AgentHub builds each setup (`/v1/benchmark-setups`); Lucid holds the questions, runs and scores (`apps/server/src/benchmarks`). On hosted Lucid, `LUCID_BENCHMARK_PROJECTS` names the accounts that may use it, because runs spend the AgentHub owner's money.
+
 **Inbox diagnoses on AgentHub.** With `AGENTHUB_API_KEY` set (a project API key, `ah_live_…`, from [AgentHub](https://agenthub.ahusam.com) Settings), the Inbox's diagnoses are written by the "Lucid Failure Analyst" agent on AgentHub instead of the key above. That agent's instructions, model and provider key live on AgentHub; Lucid sends it the evidence by agent id (`apps/server/src/agenthub.ts`). Grouping, rating, fix tests and the Arena still use the key above. `AGENTHUB_BASE_URL` points at another AgentHub deployment. Check the integration with `npm run agenthub:check`.
 
 ## Run it for a team

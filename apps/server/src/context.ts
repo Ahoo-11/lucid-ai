@@ -1,4 +1,5 @@
 import type { AgentHubClient } from "./agenthub";
+import type { BenchmarkHub } from "./benchmarks/hub";
 import type { AiInfo } from "./ai";
 import type { ClerkAuth } from "./clerk";
 import type { Db } from "./db";
@@ -32,6 +33,11 @@ export type AppContext = {
    * run there instead of on `chat`; unset in local and self-hosted mode.
    */
   agentHub?: AgentHubClient;
+  /**
+   * Benchmarks run agents on the AgentHub account behind AGENTHUB_API_KEY and
+   * spend its money, so when hosted only the accounts named here may use them.
+   */
+  benchmarks?: { hub: BenchmarkHub; projects: Set<string>; pollMs?: number };
 };
 
 /** keyId: the key an ingest request came with ("local" without one), which tells machines apart. */

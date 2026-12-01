@@ -6,6 +6,8 @@ import { count } from "drizzle-orm";
 import { agentHubFromEnv } from "./agenthub";
 import { aiFromEnv, providerLabel } from "./ai";
 import { createApp } from "./app";
+import { benchmarkHubFromEnv } from "./benchmarks/hub";
+import { resumeBenchmarks } from "./benchmarks/service";
 import { clerkAuth } from "./clerk";
 import { openDb, schema } from "./db";
 import { createApiKey, ensureDefaultProject } from "./keys";
@@ -57,7 +59,10 @@ console.info(
 // Hosted Lucid: Inbox diagnoses run on Lucid's agent on AgentHub (see agenthub.ts).
 const agentHub = agentHubFromEnv(userEnv, { log: console });
 if (agentHub) console.info("AgentHub: Inbox diagnoses run on the Lucid Failure Analyst agent.");
-const ctx = { db, live, localMode, signups, defaultProjectId: projectId, log: console, chat: ai?.chat, ai: ai?.info, clerk, agentHub };
+// Benchmarks use the same AgentHub key. Hosted, name the Lucid project that may run them.
+const hub = benchmarkHubFromEnv(userEnv, { log: console });
+const benchmarks = hub ? { hub, projects: new Set((userEnv("LUCID_BENCHMARK_PROJECTS") ?? "").split(",").map((id) => id.trim()).filter(Boolean)) } : undefined;
+const ctx = { db, live, localMode, signups, defaultProjectId: projectId, log: console, chat: ai?.chat, ai: ai?.info, clerk, agentHub, benchmarks };
 console.info(
   localMode
     ? "Mode: local (no sign-in, this machine only)"
@@ -70,6 +75,8 @@ if (process.env.LUCID_OFFLINE !== "1") {
     live.publish({ projectId, runIds });
   });
 }
+
+void resumeBenchmarks(ctx).catch((error) => console.error("[benchmarks]", error));
 
 serve({ fetch: createApp(ctx).fetch, port, hostname: host }, (info) => {
   console.info(`Lucid is listening on http://${host}:${info.port}  (OTLP: http://${host}:${info.port}/v1/traces)`);

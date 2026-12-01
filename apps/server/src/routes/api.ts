@@ -12,6 +12,7 @@ import { conversationOf } from "../conversation";
 import { schema } from "../db";
 import { CLOSED, resolveAccount } from "../auth";
 import { arenaRoutes } from "../arena/routes";
+import { benchmarkRoutes } from "../benchmarks/routes";
 import { createExplainer } from "../explain";
 import { createFixTester, failingDecisions } from "../fixtest";
 import { AFFECTED_MAX, type CauseOf, createReviewer } from "../review";
@@ -103,6 +104,7 @@ export function apiRoutes(ctx: AppContext) {
   app.use("*", requireProject(ctx));
 
   app.route("/arena", arenaRoutes(ctx));
+  app.route("/benchmarks", benchmarkRoutes(ctx));
 
   app.get("/overview", async (c) => {
     const projectId = c.get("projectId");
